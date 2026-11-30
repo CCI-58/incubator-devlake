@@ -15,8 +15,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package collectionjournal records immutable execution observations. It does not
-// assert API pagination completeness, domain-event coverage, or snapshot consistency.
 // Package periodcoverage defines the Jira issue-period producer contract.
 // A successful pipeline alone is never a period evidence certificate.
 package periodcoverage
@@ -89,7 +87,7 @@ func Decode(options map[string]interface{}) (*Request, error) {
 	return &r, nil
 }
 
-// These stages are the complete Jira1800 producer. Labels, comments and unrelated
+// JiraSubtasks are the complete Jira1800 producer. Labels, comments and unrelated
 // collectors must not be required to certify a single issue lead-time metric.
 var JiraSubtasks = []string{
 	"collectIssuleField", "extractIssueFields", "collectBoardFilterBegin",

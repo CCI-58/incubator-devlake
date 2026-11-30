@@ -15,8 +15,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package collectionjournal records immutable execution observations. It does not
-// assert API pagination completeness, domain-event coverage, or snapshot consistency.
 package migrationscripts
 
 import (
@@ -50,7 +48,7 @@ type periodSnapshot20261201 struct {
 	ConfigHash  string    `gorm:"type:varchar(64);not null"`
 	SourceHash  string    `gorm:"type:varchar(64);not null"`
 	PayloadHash string    `gorm:"type:varchar(64);not null"`
-	Payload     string    `gorm:"type:longtext;not null"`
+	Payload     string    `gorm:"size:33554432;not null"`
 	CreatedAt   time.Time `gorm:"not null"`
 }
 

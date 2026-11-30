@@ -1,0 +1,139 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	coremodels "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/periodcoverage"
+	"github.com/apache/incubator-devlake/core/plugin"
+	"github.com/apache/incubator-devlake/core/runner"
+	"github.com/apache/incubator-devlake/helpers/e2ehelper"
+	contextimpl "github.com/apache/incubator-devlake/impls/context"
+	"github.com/apache/incubator-devlake/plugins/jira/impl"
+	"github.com/apache/incubator-devlake/plugins/jira/models"
+	"github.com/apache/incubator-devlake/plugins/jira/tasks"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+// This fixture serves source HTTP responses; it never seeds tool/raw/domain issue
+// records or a calculated metric. The production collector/extractor/converter
+// must produce 1440 and 4320 minute facts from created/resolution timestamps.
+func TestPeriodActualJiraAcquisition(t *testing.T) {
+	tester := e2ehelper.NewDataFlowTester(t, "jira", impl.Jira{})
+	const connection = uint64(921)
+	const board = uint64(922)
+	r := periodcoverage.Request{ID: uuid.NewString(), Instance: uuid.NewString(), Revision: uuid.NewString(),
+		Blueprint: 923, Connection: connection, Board: board,
+		From: time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)}
+	issue := func(id, created, resolved string) map[string]interface{} {
+		return map[string]interface{}{"id": id, "key": "PER-" + id, "self": "https://jira.invalid/rest/api/2/issue/" + id,
+			"fields": map[string]interface{}{"created": created, "updated": resolved, "resolutiondate": resolved,
+				"summary": "period fixture", "issuetype": map[string]interface{}{"id": "1", "name": "Bug"},
+				"status":  map[string]interface{}{"id": "6", "name": "Closed", "statusCategory": map[string]interface{}{"key": "done"}},
+				"project": map[string]interface{}{"id": "7", "name": "Period"}},
+			"changelog": map[string]interface{}{"total": 0, "histories": []interface{}{}}}
+	}
+	rows := []map[string]interface{}{
+		issue("931", "2026-11-15T00:00:00.000+0000", "2026-11-16T00:00:00.000+0000"),
+		issue("932", "2026-11-16T00:00:00.000+0000", "2026-11-19T00:00:00.000+0000"),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer fixture-token" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/api/2/myself":
+			fmt.Fprint(w, `{"timeZone":"UTC"}`)
+		case "/agile/1.0/board/922/issue":
+			if req.URL.Query().Get("jql") != "resolutiondate >= '2026/11/16 00:00' AND resolutiondate < '2026/11/21 00:00' ORDER BY created ASC, id ASC" {
+				w.WriteHeader(400)
+				return
+			}
+			offset, _ := strconv.Atoi(req.URL.Query().Get("startAt"))
+			size, _ := strconv.Atoi(req.URL.Query().Get("maxResults"))
+			end := offset + size
+			if end > len(rows) {
+				end = len(rows)
+			}
+			if offset < 0 || offset > end || size <= 0 {
+				w.WriteHeader(400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"startAt": offset, "total": len(rows), "issues": rows[offset:end]})
+		case "/api/2/issuetype":
+			fmt.Fprint(w, `[{"id":"1","name":"Bug"}]`)
+		case "/api/2/field":
+			fmt.Fprint(w, `[]`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	conn := models.JiraConnection{}
+	conn.ID = connection
+	conn.Name = "period fixture"
+	conn.Endpoint = server.URL + "/"
+	conn.AuthMethod = plugin.AUTH_METHOD_TOKEN
+	conn.Token = "fixture-token"
+	conn.RateLimitPerHour = 100000
+	require.NoError(t, tester.Db.Save(&conn).Error)
+	data := &tasks.JiraTaskData{Options: &tasks.JiraOptions{ConnectionId: connection, BoardId: board, PageSize: 1, ScopeConfig: &models.JiraScopeConfig{}}, Period: &r}
+	data.JiraServerInfo.DeploymentType = models.DeploymentServer
+	policy := &coremodels.SyncPolicy{TimeAfter: &r.From}
+	ctx := func(name string) plugin.SubTaskContext {
+		return contextimpl.NewStandaloneSubTaskContext(context.Background(), runner.CreateBasicRes(tester.Cfg, tester.Log, tester.Db), name, data, "jira", policy)
+	}
+	client, err := tasks.NewJiraApiClient(ctx("prepare").TaskContext(), &conn)
+	require.NoError(t, err)
+	data.ApiClient = client
+	for _, meta := range []plugin.SubTaskMeta{tasks.CollectIssueFieldsMeta, tasks.ExtractIssueFieldsMeta, tasks.CollectIssueTypesMeta, tasks.ExtractIssueTypesMeta, tasks.CollectIssuesMeta, tasks.ExtractIssuesMeta, tasks.ConvertIssuesMeta} {
+		require.NoError(t, meta.EntryPoint(ctx(meta.Name)), meta.Name)
+		require.False(t, policy.FullSync, "period acquisition must never promote to FULL")
+	}
+	require.NoError(t, tester.Db.AutoMigrate(&coremodels.PeriodRequest{}, &coremodels.PeriodSnapshot{}))
+	task := coremodels.Task{Plugin: "jira", PipelineId: 924}
+	require.NoError(t, tester.Db.Create(&task).Error)
+	admission := coremodels.PeriodRequest{RequestID: r.ID, Instance: r.Instance, Revision: r.Revision, BlueprintID: r.Blueprint, ConnectionID: r.Connection, BoardID: r.Board, From: r.From, Until: r.Until, PipelineID: 924, CreatedAt: time.Now().UTC()}
+	require.NoError(t, tester.Db.Create(&admission).Error)
+	require.NoError(t, tasks.CaptureIssuePeriod(ctx("captureIssuePeriod")))
+	var snapshot coremodels.PeriodSnapshot
+	require.NoError(t, tester.Db.Where("request_id = ?", r.ID).First(&snapshot).Error)
+	var facts periodcoverage.Snapshot
+	require.NoError(t, json.Unmarshal([]byte(snapshot.Payload), &facts))
+	require.Len(t, facts.Issues, 2)
+	require.Equal(t, uint(1440), *facts.Issues[0].LeadMinutes)
+	require.Equal(t, uint(4320), *facts.Issues[1].LeadMinutes)
+	require.Equal(t, "DONE", facts.Issues[0].Status)
+	require.True(t, strings.HasPrefix(facts.Issues[0].ID, "jira:JiraIssue:921:"))
+	require.Equal(t, snapshot.PayloadHash, periodcoverage.Hash([]byte(snapshot.Payload)))
+	// Append-only evidence cannot be replaced by rerunning capture.
+	require.Error(t, tasks.CaptureIssuePeriod(ctx("captureIssuePeriod")))
+}

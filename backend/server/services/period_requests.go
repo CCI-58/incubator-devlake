@@ -20,7 +20,6 @@ limitations under the License.
 package services
 
 import (
-	"encoding/json"
 	"github.com/apache/incubator-devlake/core/config"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
@@ -43,7 +42,7 @@ type PeriodReceipt struct {
 	PayloadHash string                 `json:"payloadHash,omitempty"`
 	SourceHash  string                 `json:"sourceHash,omitempty"`
 	ConfigHash  string                 `json:"configHash,omitempty"`
-	Snapshot    json.RawMessage        `json:"snapshot,omitempty"`
+	Snapshot    string                 `json:"snapshot,omitempty"`
 }
 
 func JiraPeriodEnabled() bool { return config.GetConfig().GetBool("CCI_JIRA_PERIOD_ENABLED") }
@@ -199,6 +198,6 @@ func observePeriodReceipt(row models.PeriodRequest, request periodcoverage.Reque
 	result.PayloadHash = snapshot.PayloadHash
 	result.SourceHash = snapshot.SourceHash
 	result.ConfigHash = snapshot.ConfigHash
-	result.Snapshot = json.RawMessage(snapshot.Payload)
+	result.Snapshot = snapshot.Payload
 	return result, nil
 }

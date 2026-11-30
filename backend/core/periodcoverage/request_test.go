@@ -15,8 +15,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package collectionjournal records immutable execution observations. It does not
-// assert API pagination completeness, domain-event coverage, or snapshot consistency.
 package periodcoverage
 
 import (
