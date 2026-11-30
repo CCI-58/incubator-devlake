@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/models"
@@ -63,13 +64,14 @@ func (args *SubtaskCommonArgs) GetBatchSize() int {
 // SubtaskStateManager manages the state of a subtask. It is used to determine whether
 // the subtask should run in incremental mode or full sync mode and what time range to collect.
 type SubtaskStateManager struct {
-	db            dal.Dal
-	state         *models.SubtaskState
-	syncPolicy    *models.SyncPolicy
-	isIncremental bool       // tells if the subtask should run in incremental mode or full sync mode
-	since         *time.Time // the start time of the time range to work on
-	until         *time.Time // the end time of the time range to work on
-	config        string     // current configuration of the subtask for determining if the subtask should run in incremental or full sync mode
+	observationComplete func() errors.Error
+	db                  dal.Dal
+	state               *models.SubtaskState
+	syncPolicy          *models.SyncPolicy
+	isIncremental       bool       // tells if the subtask should run in incremental mode or full sync mode
+	since               *time.Time // the start time of the time range to work on
+	until               *time.Time // the end time of the time range to work on
+	config              string     // current configuration of the subtask for determining if the subtask should run in incremental or full sync mode
 }
 
 // NewSubtaskStateManager create a new SubtaskStateManager
@@ -105,6 +107,8 @@ func NewSubtaskStateManager(args *SubtaskCommonArgs) (stateManager *SubtaskState
 	if stateManager.since == nil {
 		stateManager.since = preState.TimeAfter
 	}
+	stateManager.observationComplete, err = collectionjournal.Start(args.SubTaskContext, "PROCESSOR", args.GetRawDataTable(), params,
+		stateManager.config, stateManager.isIncremental, stateManager.since, stateManager.until)
 	return
 }
 
@@ -190,5 +194,11 @@ func (c *SubtaskStateManager) Close() errors.Error {
 	// always update the latest success start time
 	c.state.PrevStartedAt = c.until
 	c.state.PrevConfig = c.config
-	return c.db.CreateOrUpdate(c.state)
+	if err := c.db.CreateOrUpdate(c.state); err != nil {
+		return err
+	}
+	if c.observationComplete != nil {
+		return c.observationComplete()
+	}
+	return nil
 }
