@@ -34,6 +34,7 @@ import (
 	"github.com/apache/incubator-devlake/core/runner"
 	"github.com/apache/incubator-devlake/helpers/e2ehelper"
 	contextimpl "github.com/apache/incubator-devlake/impls/context"
+	"github.com/apache/incubator-devlake/impls/dalgorm"
 	"github.com/apache/incubator-devlake/plugins/jira/impl"
 	"github.com/apache/incubator-devlake/plugins/jira/models"
 	"github.com/apache/incubator-devlake/plugins/jira/tasks"
@@ -45,6 +46,7 @@ import (
 // records or a calculated metric. The production collector/extractor/converter
 // must produce 1440 and 4320 minute facts from created/resolution timestamps.
 func TestPeriodActualJiraAcquisition(t *testing.T) {
+	dalgorm.Init(strings.Repeat("1", 32))
 	tester := e2ehelper.NewDataFlowTester(t, "jira", impl.Jira{})
 	basic := runner.CreateBasicRes(tester.Cfg, tester.Log, tester.Db)
 	const connection = uint64(921)
