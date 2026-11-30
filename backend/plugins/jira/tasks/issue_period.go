@@ -30,9 +30,11 @@ import (
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	coremodels "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/didgen"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/ticket"
 	"github.com/apache/incubator-devlake/core/periodcoverage"
 	"github.com/apache/incubator-devlake/core/plugin"
+	"github.com/apache/incubator-devlake/plugins/jira/models"
 	"github.com/google/uuid"
 )
 
@@ -170,6 +172,10 @@ func CaptureIssuePeriod(ctx plugin.SubTaskContext) errors.Error {
 	if err != nil || after != before {
 		return errors.Default.New("Jira period acquisition changed")
 	}
+	// The verification scan must still refer to the same board filter.
+	if e := CollectBoardFilterEnd(ctx); e != nil {
+		return e
+	}
 	var request coremodels.PeriodRequest
 	db := ctx.GetDal()
 	if e := db.First(&request, dal.Where("request_id = ?", data.Period.ID)); e != nil {
@@ -190,8 +196,22 @@ func CaptureIssuePeriod(ctx plugin.SubTaskContext) errors.Error {
 	if len(issues) != data.PeriodAudit.total {
 		return errors.Default.New("Jira period conversion incomplete")
 	}
+	expected := make(map[string]bool, len(data.PeriodAudit.issues))
+	ids := didgen.NewDomainIdGenerator(&models.JiraIssue{})
+	for sourceID := range data.PeriodAudit.issues {
+		// The actual converter uses the numeric Jira issue identity.
+		parsed, parseErr := strconv.ParseUint(sourceID, 10, 64)
+		if parseErr != nil || parsed == 0 {
+			return errors.Default.New("Invalid Jira period source identity")
+		}
+		expected[ids.Generate(data.Options.ConnectionId, parsed)] = true
+	}
 	facts := make([]periodcoverage.IssueFacts, 0, len(issues))
 	for _, i := range issues {
+		if !expected[i.Id] {
+			return errors.Default.New("Jira period converted identity mismatch")
+		}
+		delete(expected, i.Id)
 		if i.ResolutionDate == nil || i.ResolutionDate.Before(data.Period.From) || !i.ResolutionDate.Before(data.Period.Until) || i.CreatedDate == nil || i.ResolutionDate.Before(*i.CreatedDate) {
 			return errors.Default.New("Jira period issue outside acquisition contract")
 		}

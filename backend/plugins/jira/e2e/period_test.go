@@ -88,6 +88,10 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"startAt": offset, "total": len(rows), "issues": rows[offset:end]})
+		case "/agile/1.0/board/922/configuration":
+			fmt.Fprint(w, `{"id":922,"filter":{"id":"923"}}`)
+		case "/api/2/filter/923":
+			fmt.Fprint(w, `{"id":"923","jql":"project = Period"}`)
 		case "/api/2/issuetype":
 			fmt.Fprint(w, `[{"id":"1","name":"Bug"}]`)
 		case "/api/2/field":
@@ -114,7 +118,7 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 	client, err := tasks.NewJiraApiClient(ctx("prepare").TaskContext(), &conn)
 	require.NoError(t, err)
 	data.ApiClient = client
-	for _, meta := range []plugin.SubTaskMeta{tasks.CollectIssueFieldsMeta, tasks.ExtractIssueFieldsMeta, tasks.CollectIssueTypesMeta, tasks.ExtractIssueTypesMeta, tasks.CollectIssuesMeta, tasks.ExtractIssuesMeta, tasks.ConvertIssuesMeta} {
+	for _, meta := range []plugin.SubTaskMeta{tasks.CollectBoardFilterBeginMeta, tasks.CollectIssueFieldsMeta, tasks.ExtractIssueFieldsMeta, tasks.CollectIssueTypesMeta, tasks.ExtractIssueTypesMeta, tasks.CollectIssuesMeta, tasks.ExtractIssuesMeta, tasks.ConvertIssuesMeta} {
 		require.NoError(t, meta.EntryPoint(ctx(meta.Name)), meta.Name)
 		require.False(t, policy.FullSync, "period acquisition must never promote to FULL")
 	}
