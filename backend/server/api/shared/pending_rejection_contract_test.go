@@ -34,48 +34,44 @@ import (
 )
 
 // Extract the production leaf literal so fork changes cannot silently retain an obsolete fixture.
+// Scan the file rather than a function name: the shared creation helper can move.
+// This contract covers the normal blueprint trigger's ApiOutputError response,
+// not the receipt-start API response, which follows a separate handler path.
 func TestPendingRejectionContract(t *testing.T) {
 	tree, err := parser.ParseFile(token.NewFileSet(), "../../services/pipeline_helper.go", nil, 0)
 	require.NoError(t, err)
 	var leaf string
 	ast.Inspect(tree, func(n ast.Node) bool {
-		fn, ok := n.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "createDbPipelineWithoutFence" {
+		// The pre-creation refusal returns (nil, error); later validation assigns err.
+		result, ok := n.(*ast.ReturnStmt)
+		if !ok || len(result.Results) != 2 {
 			return true
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			// The pre-creation refusal returns (nil, error); later validation assigns err.
-			result, ok := n.(*ast.ReturnStmt)
-			if !ok || len(result.Results) != 2 {
-				return true
-			}
-			first, ok := result.Results[0].(*ast.Ident)
-			if !ok || first.Name != "nil" {
-				return true
-			}
-			call, ok := result.Results[1].(*ast.CallExpr)
-			if !ok || len(call.Args) != 1 {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || selector.Sel.Name != "New" {
-				return true
-			}
-			kind, ok := selector.X.(*ast.SelectorExpr)
-			if !ok || kind.Sel.Name != "BadInput" {
-				return true
-			}
-			literal, ok := call.Args[0].(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				return true
-			}
-			value, err := strconv.Unquote(literal.Value)
-			require.NoError(t, err)
-			require.Empty(t, leaf, "Review multiple BadInput.New leaves before changing the CCI contract")
-			leaf = value
+		first, ok := result.Results[0].(*ast.Ident)
+		if !ok || first.Name != "nil" {
 			return true
-		})
-		return false
+		}
+		call, ok := result.Results[1].(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != "New" {
+			return true
+		}
+		kind, ok := selector.X.(*ast.SelectorExpr)
+		if !ok || kind.Sel.Name != "BadInput" {
+			return true
+		}
+		literal, ok := call.Args[0].(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		value, err := strconv.Unquote(literal.Value)
+		require.NoError(t, err)
+		require.Empty(t, leaf, "Review multiple BadInput.New leaves before changing the CCI contract")
+		leaf = value
+		return true
 	})
 	require.NotEmpty(t, leaf)
 	recorder := httptest.NewRecorder()
