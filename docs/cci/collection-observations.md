@@ -19,7 +19,7 @@ limitations under the License.
 
 Implementation foundation for [CCI #3746](https://github.com/CCI-58/cci/pull/3746).
 
-`CCI_COLLECTION_OBSERVATIONS_ENABLED=true` wraps each actually invoked plugin subtask and appends events to `_devlake_cci_collection_observations`. Default is off; existing collection flags, cursor updates, receipts and APIs remain unchanged. This change does not advertise a period-coverage capability and cannot make CCI metrics READY.
+`CCI_COLLECTION_OBSERVATIONS_ENABLED=true` wraps each actually invoked plugin subtask and appends events to `_devlake_cci_collection_observations`. The flag uses the standard configuration reader (process environment or `.env`). Only tasks with persisted nonzero pipeline/task IDs are observed; `DirectRun` and plugin test helpers keep their original behavior. Default is off; existing collection flags, cursor updates, receipts and APIs remain unchanged. This change does not advertise a period-coverage capability and cannot make CCI metrics READY.
 
 ## Records
 
@@ -40,8 +40,10 @@ New migration `20261130000001` creates an independent table using a frozen schem
 
 Do not enable this in a shared environment as a completed coverage feature. First define instance identity, source version, scope generations, semantic identity and plugin completion contracts, then link successful collection/extraction/conversion chains. Missing or concurrent generations must not be certified. Finite-period commands, cleanup coordination, immutable input snapshots, CCI evidence adoption and UI/publication provenance remain follow-up work.
 
+Recording is fail-closed: failure to persist `HELPER_SUCCEEDED` or `SUBTASK_SUCCEEDED` can make the pipeline `TASK_FAILED` after data and cursor state have already advanced. Such failures can consume the CCI retry budget. Account for this availability cost, as well as database write capacity, before enabling the flag.
+
 There is deliberately no automatic deletion in this foundation: deletion could invalidate future evidence references. Recording adds roughly two events per subtask plus two per stateful helper. Before enabling in any environment, establish capacity/retention ownership, measure event growth in the isolated acceptance database, and specify export/reference-aware retention. Do not enable across demo/staging by default. Disabling the flag stops new records, retains previous rows and does not alter running receipts or existing collected data; mixed enabled/disabled runs are unproven.
 
 ## Validation
 
-`CCI DevLake image` runs journal, helper and runner tests with `-race`, plus the isolated MySQL migration/restart test. Regression fixtures cover full_sync=0 on first collection / earlier lower bound, fetch failure, helper success followed by entry-point failure, journal write failure, crash/retry identity and the disabled legacy context. Local builds/tests are delegated to CI.
+`CCI DevLake image` runs the `TestJournal*` regression tests in journal, helper and runner packages with `-race` (existing package-wide unit tests remain in the separate unit-test workflow), plus the isolated MySQL migration/restart test. Regression fixtures cover full_sync=0 on first collection / earlier lower bound, fetch failure, helper success followed by entry-point failure, journal write failure, crash/retry identity and the disabled legacy context. Local builds/tests are delegated to CI.
