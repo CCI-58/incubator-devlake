@@ -58,6 +58,7 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 		&models.JiraIssueComment{}, &models.JiraIssueChangelogs{}, &models.JiraIssueChangelogItems{},
 		&models.JiraWorklog{}, &models.JiraAccount{}, &models.JiraIssueLabel{}, &models.JiraIssueRelationship{},
 		&ticket.Issue{}, &ticket.IssueAssignee{}, &ticket.BoardIssue{}, &coremodels.Task{},
+		&coremodels.CollectorLatestState{}, &coremodels.SubtaskState{}, &coremodels.CollectionObservation{},
 	))
 	const connection = uint64(921)
 	const board = uint64(922)
