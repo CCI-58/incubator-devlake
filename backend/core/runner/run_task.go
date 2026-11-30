@@ -183,11 +183,14 @@ func RunPluginSubTasks(
 	progress chan plugin.RunningProgress,
 	syncPolicy *models.SyncPolicy,
 ) errors.Error {
-	release, gateErr := periodcoverage.LockJira(ctx, task.Plugin, task.Options)
-	if gateErr != nil {
-		return errors.Default.Wrap(gateErr, "Jira collection gate unavailable")
+	// Keep legacy scheduling unchanged while the capability is disabled.
+	if basicRes.GetConfigReader().GetBool("CCI_JIRA_PERIOD_ENABLED") {
+		release, gateErr := periodcoverage.LockJira(ctx, task.Plugin, task.Options)
+		if gateErr != nil {
+			return errors.Default.Wrap(gateErr, "Jira collection gate unavailable")
+		}
+		defer release()
 	}
-	defer release()
 	period, periodErr := periodcoverage.Decode(task.Options)
 	if periodErr != nil {
 		return errors.BadInput.Wrap(periodErr, "Invalid period task")
