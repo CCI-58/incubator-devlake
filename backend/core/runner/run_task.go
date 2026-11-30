@@ -20,9 +20,11 @@ package runner
 import (
 	gocontext "context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/models/common"
 
 	"github.com/apache/incubator-devlake/core/context"
@@ -327,7 +329,16 @@ func RunPluginSubTasks(
 		} else {
 			logger.Info("executing subtask %s", subtaskMeta.Name)
 			start := time.Now()
-			err = runSubtask(basicRes, subtaskCtx, task.ID, subtaskNumber, subtaskMeta.EntryPoint)
+			entry := subtaskMeta.EntryPoint
+			if os.Getenv("CCI_COLLECTION_OBSERVATIONS_ENABLED") == "true" {
+				original := entry
+				entry = func(ctx plugin.SubTaskContext) errors.Error {
+					return collectionjournal.Run(ctx, task.PipelineId, task.ID, original, func(record *models.CollectionObservation) errors.Error {
+						return basicRes.GetDal().Create(record)
+					})
+				}
+			}
+			err = runSubtask(basicRes, subtaskCtx, task.ID, subtaskNumber, entry)
 			logger.Info("subtask %s finished in %d ms", subtaskMeta.Name, time.Since(start).Milliseconds())
 			if err != nil {
 				err = errors.SubtaskErr.Wrap(err, fmt.Sprintf("subtask %s ended unexpectedly", subtaskMeta.Name), errors.WithData(&subtaskMeta))

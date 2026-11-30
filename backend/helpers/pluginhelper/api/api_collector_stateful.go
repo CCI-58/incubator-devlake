@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/plugin"
 )
@@ -35,7 +36,8 @@ type StatefulApiCollector struct {
 	CollectorStateManager
 	// *ApiCollector
 	// *GraphqlCollector
-	nestedCollectors []plugin.SubTask
+	nestedCollectors    []plugin.SubTask
+	observationComplete func() errors.Error
 }
 
 // NewStatefulApiCollector create a new StatefulApiCollector
@@ -49,9 +51,15 @@ func NewStatefulApiCollector(args RawDataSubTaskArgs) (*StatefulApiCollector, er
 	if err != nil {
 		return nil, err
 	}
+	complete, err := collectionjournal.Start(args.Ctx, "COLLECTOR", rawDataSubTask.table, rawDataSubTask.params, "",
+		stateManager.IsIncremental(), stateManager.GetSince(), stateManager.GetUntil())
+	if err != nil {
+		return nil, err
+	}
 	return &StatefulApiCollector{
 		RawDataSubTaskArgs:    args,
 		CollectorStateManager: *stateManager,
+		observationComplete:   complete,
 	}, nil
 }
 
@@ -100,7 +108,13 @@ func (m *StatefulApiCollector) Execute() errors.Error {
 		}
 	}
 
-	return m.CollectorStateManager.Close()
+	if err := m.CollectorStateManager.Close(); err != nil {
+		return err
+	}
+	if m.observationComplete != nil {
+		return m.observationComplete()
+	}
+	return nil
 }
 
 // NewStatefulApiCollectorForFinalizableEntity aims to add timeFilter/diffSync support for
