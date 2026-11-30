@@ -46,6 +46,7 @@ import (
 // must produce 1440 and 4320 minute facts from created/resolution timestamps.
 func TestPeriodActualJiraAcquisition(t *testing.T) {
 	tester := e2ehelper.NewDataFlowTester(t, "jira", impl.Jira{})
+	basic := runner.CreateBasicRes(tester.Cfg, tester.Log, tester.Db)
 	const connection = uint64(921)
 	const board = uint64(922)
 	r := periodcoverage.Request{ID: uuid.NewString(), Instance: uuid.NewString(), Revision: uuid.NewString(),
@@ -113,7 +114,7 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 	data.JiraServerInfo.DeploymentType = models.DeploymentServer
 	policy := &coremodels.SyncPolicy{TimeAfter: &r.From}
 	ctx := func(name string) plugin.SubTaskContext {
-		return contextimpl.NewStandaloneSubTaskContext(context.Background(), runner.CreateBasicRes(tester.Cfg, tester.Log, tester.Db), name, data, "jira", policy)
+		return contextimpl.NewStandaloneSubTaskContext(context.Background(), basic, name, data, "jira", policy)
 	}
 	client, err := tasks.NewJiraApiClient(ctx("prepare").TaskContext(), &conn)
 	require.NoError(t, err)
