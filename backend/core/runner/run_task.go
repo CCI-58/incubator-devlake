@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/models/common"
 
 	"github.com/apache/incubator-devlake/core/context"
@@ -327,7 +328,8 @@ func RunPluginSubTasks(
 		} else {
 			logger.Info("executing subtask %s", subtaskMeta.Name)
 			start := time.Now()
-			err = runSubtask(basicRes, subtaskCtx, task.ID, subtaskNumber, subtaskMeta.EntryPoint)
+			entry := withCollectionJournal(basicRes, task, subtaskMeta.EntryPoint)
+			err = runSubtask(basicRes, subtaskCtx, task.ID, subtaskNumber, entry)
 			logger.Info("subtask %s finished in %d ms", subtaskMeta.Name, time.Since(start).Milliseconds())
 			if err != nil {
 				err = errors.SubtaskErr.Wrap(err, fmt.Sprintf("subtask %s ended unexpectedly", subtaskMeta.Name), errors.WithData(&subtaskMeta))
@@ -346,6 +348,19 @@ func RunPluginSubTasks(
 	}
 
 	return nil
+}
+
+// withCollectionJournal observes only persisted pipeline tasks. DirectRun and
+// plugin test helpers have no durable identity and retain their original behavior.
+func withCollectionJournal(basicRes context.BasicRes, task *models.Task, entry plugin.SubTaskEntryPoint) plugin.SubTaskEntryPoint {
+	if task.PipelineId == 0 || task.ID == 0 || !basicRes.GetConfigReader().GetBool("CCI_COLLECTION_OBSERVATIONS_ENABLED") {
+		return entry
+	}
+	return func(ctx plugin.SubTaskContext) errors.Error {
+		return collectionjournal.Run(ctx, task.PipelineId, task.ID, entry, func(record *models.CollectionObservation) errors.Error {
+			return basicRes.GetDal().Create(record)
+		})
+	}
 }
 
 // UpdateProgressDetail FIXME ...
