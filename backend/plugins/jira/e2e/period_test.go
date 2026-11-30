@@ -29,6 +29,7 @@ import (
 	"time"
 
 	coremodels "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/ticket"
 	"github.com/apache/incubator-devlake/core/periodcoverage"
 	"github.com/apache/incubator-devlake/core/plugin"
 	"github.com/apache/incubator-devlake/core/runner"
@@ -49,6 +50,15 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 	dalgorm.Init(strings.Repeat("1", 32))
 	tester := e2ehelper.NewDataFlowTester(t, "jira", impl.Jira{})
 	basic := runner.CreateBasicRes(tester.Cfg, tester.Log, tester.Db)
+	// Unlike CSV dataflow tests, the HTTP collector also needs connection and
+	// task tables. Seed schema/configuration only, never issue result records.
+	require.NoError(t, tester.Db.AutoMigrate(
+		&models.JiraConnection{}, &models.JiraIssueField{}, &models.JiraIssueType{},
+		&models.JiraIssue{}, &models.JiraBoardIssue{}, &models.JiraSprintIssue{},
+		&models.JiraIssueComment{}, &models.JiraIssueChangelogs{}, &models.JiraIssueChangelogItems{},
+		&models.JiraWorklog{}, &models.JiraAccount{}, &models.JiraIssueLabel{}, &models.JiraIssueRelationship{},
+		&ticket.Issue{}, &ticket.IssueAssignee{}, &ticket.BoardIssue{}, &coremodels.Task{},
+	))
 	const connection = uint64(921)
 	const board = uint64(922)
 	r := periodcoverage.Request{ID: uuid.NewString(), Instance: uuid.NewString(), Revision: uuid.NewString(),
