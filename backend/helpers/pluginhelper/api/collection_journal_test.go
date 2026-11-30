@@ -93,3 +93,37 @@ func TestJournalStatefulCollectorCapturesFirstAndEarlierLowerBound(t *testing.T)
 		}
 	}
 }
+
+// Failure to persist processing state cannot yield a helper success observation.
+func TestJournalProcessorStatePersistenceFailure(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		db := new(mockdal.Dal)
+		db.On("First", mock.Anything, mock.Anything).Run(func(a mock.Arguments) {
+			*a.Get(0).(*models.SubtaskState) = models.SubtaskState{Plugin: "github", Subtask: "collectPullRequests", Params: "params"}
+		}).Return(nil).Once()
+		var persistenceError errors.Error
+		if fail {
+			persistenceError = errors.Default.New("state persistence failed")
+		}
+		db.On("CreateOrUpdate", mock.Anything, mock.Anything).Return(persistenceError).Once()
+		var events []models.CollectionObservation
+		err := collectionjournal.Run(journalSubContext{db: db, policy: &models.SyncPolicy{}}, 7, 11, func(ctx plugin.SubTaskContext) errors.Error {
+			manager, err := NewSubtaskStateManager(&SubtaskCommonArgs{SubTaskContext: ctx, Table: "github_api_pull_requests", Params: map[string]interface{}{"connectionId": 16}, SubtaskConfig: map[string]string{"mapping": "sensitive"}})
+			if err != nil {
+				return err
+			}
+			return manager.Close()
+		}, func(r *models.CollectionObservation) errors.Error { events = append(events, *r); return nil })
+		require.Equal(t, fail, err != nil)
+		require.Equal(t, "PROCESSOR", events[1].Stage)
+		require.Len(t, events[1].ConfigHash, 64)
+		if fail {
+			require.Len(t, events, 3)
+			require.Equal(t, "SUBTASK_FAILED", events[2].Event)
+		} else {
+			require.Len(t, events, 4)
+			require.Equal(t, "HELPER_SUCCEEDED", events[2].Event)
+		}
+		db.AssertExpectations(t)
+	}
+}
