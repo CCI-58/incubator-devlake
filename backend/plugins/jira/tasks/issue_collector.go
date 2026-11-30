@@ -203,7 +203,7 @@ func getTimeZone(taskCtx plugin.SubTaskContext) (*time.Location, errors.Error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if data.Period != nil && resp.StatusCode != http.StatusOK {
 		return nil, errors.Default.New("cannot read authenticated Jira timezone")
 	}
 	var timeZone struct {
@@ -213,7 +213,7 @@ func getTimeZone(taskCtx plugin.SubTaskContext) (*time.Location, errors.Error) {
 	if err != nil {
 		return nil, err
 	}
-	if timeZone.TimeZone == "" {
+	if data.Period != nil && timeZone.TimeZone == "" {
 		return nil, errors.Default.New("missing Jira timezone")
 	}
 	tz, err := errors.Convert01(time.LoadLocation(timeZone.TimeZone))

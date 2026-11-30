@@ -43,7 +43,7 @@ type PeriodSnapshot struct {
 	ConfigHash  string    `gorm:"type:varchar(64);not null"`
 	SourceHash  string    `gorm:"type:varchar(64);not null"`
 	PayloadHash string    `gorm:"type:varchar(64);not null"`
-	Payload     string    `gorm:"size:33554432;not null"`
+	Payload     string    `gorm:"type:text;not null"`
 	CreatedAt   time.Time `gorm:"not null"`
 }
 

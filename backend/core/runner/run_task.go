@@ -185,7 +185,11 @@ func RunPluginSubTasks(
 ) errors.Error {
 	// Keep legacy scheduling unchanged while the capability is disabled.
 	if basicRes.GetConfigReader().GetBool("CCI_JIRA_PERIOD_ENABLED") {
+		gateStarted := time.Now()
 		release, gateErr := periodcoverage.LockJira(ctx, task.Plugin, task.Options)
+		if task.Plugin == "jira" {
+			basicRes.GetLogger().Info("Jira connection gate task=%d wait=%s", task.ID, time.Since(gateStarted))
+		}
 		if gateErr != nil {
 			return errors.Default.Wrap(gateErr, "Jira collection gate unavailable")
 		}

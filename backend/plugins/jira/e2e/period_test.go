@@ -30,6 +30,7 @@ import (
 
 	coremodels "github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/ticket"
+	"github.com/apache/incubator-devlake/core/models/migrationscripts"
 	"github.com/apache/incubator-devlake/core/periodcoverage"
 	"github.com/apache/incubator-devlake/core/plugin"
 	"github.com/apache/incubator-devlake/core/runner"
@@ -136,7 +137,14 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 		require.NoError(t, meta.EntryPoint(ctx(meta.Name)), meta.Name)
 		require.False(t, policy.FullSync, "period acquisition must never promote to FULL")
 	}
-	require.NoError(t, tester.Db.AutoMigrate(&coremodels.PeriodRequest{}, &coremodels.PeriodSnapshot{}))
+	var migrated bool
+	for _, migration := range migrationscripts.All() {
+		if migration.Version() == 20261201000001 {
+			require.NoError(t, migration.Up(basic))
+			migrated = true
+		}
+	}
+	require.True(t, migrated, "period migration must be registered")
 	task := coremodels.Task{Plugin: "jira", PipelineId: 924}
 	require.NoError(t, tester.Db.Create(&task).Error)
 	admission := coremodels.PeriodRequest{RequestID: r.ID, Instance: r.Instance, Revision: r.Revision, BlueprintID: r.Blueprint, ConnectionID: r.Connection, BoardID: r.Board, From: r.From, Until: r.Until, PipelineID: 924, CreatedAt: time.Now().UTC()}

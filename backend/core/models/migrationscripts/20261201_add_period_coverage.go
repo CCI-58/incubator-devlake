@@ -48,7 +48,7 @@ type periodSnapshot20261201 struct {
 	ConfigHash  string    `gorm:"type:varchar(64);not null"`
 	SourceHash  string    `gorm:"type:varchar(64);not null"`
 	PayloadHash string    `gorm:"type:varchar(64);not null"`
-	Payload     string    `gorm:"size:33554432;not null"`
+	Payload     string    `gorm:"type:text;not null"`
 	CreatedAt   time.Time `gorm:"not null"`
 }
 
@@ -57,7 +57,14 @@ func (periodSnapshot20261201) TableName() string { return "_devlake_cci_period_s
 type addPeriodCoverage struct{}
 
 func (*addPeriodCoverage) Up(res context.BasicRes) errors.Error {
-	return migrationhelper.AutoMigrateTables(res, new(periodRequest20261201), new(periodSnapshot20261201))
+	if err := migrationhelper.AutoMigrateTables(res, new(periodRequest20261201), new(periodSnapshot20261201)); err != nil {
+		return err
+	}
+	// PostgreSQL TEXT is unbounded; MySQL TEXT is only 64KiB.
+	if res.GetDal().Dialect() == "mysql" {
+		return res.GetDal().Exec("ALTER TABLE _devlake_cci_period_snapshots MODIFY COLUMN payload LONGTEXT NOT NULL")
+	}
+	return nil
 }
 func (*addPeriodCoverage) Version() uint64 { return 20261201000001 }
 func (*addPeriodCoverage) Name() string    { return "add immutable Jira period requests and snapshots" }
