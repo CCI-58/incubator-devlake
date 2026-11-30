@@ -25,6 +25,7 @@ import (
 
 	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/models/common"
+	"github.com/apache/incubator-devlake/core/periodcoverage"
 
 	"github.com/apache/incubator-devlake/core/context"
 	"github.com/apache/incubator-devlake/core/dal"
@@ -182,6 +183,43 @@ func RunPluginSubTasks(
 	progress chan plugin.RunningProgress,
 	syncPolicy *models.SyncPolicy,
 ) errors.Error {
+	release, gateErr := periodcoverage.LockJira(ctx, task.Plugin, task.Options)
+	if gateErr != nil {
+		return errors.Default.Wrap(gateErr, "Jira collection gate unavailable")
+	}
+	defer release()
+	period, periodErr := periodcoverage.Decode(task.Options)
+	if periodErr != nil {
+		return errors.BadInput.Wrap(periodErr, "Invalid period task")
+	}
+	if period != nil {
+		if task.Plugin != "jira" || task.ID == 0 || task.PipelineId == 0 || !basicRes.GetConfigReader().GetBool("CCI_JIRA_PERIOD_ENABLED") || syncPolicy == nil || syncPolicy.FullSync || syncPolicy.SkipCollectors || syncPolicy.TimeAfter == nil || !syncPolicy.TimeAfter.Equal(period.From) {
+			return errors.BadInput.New("Unsupported period task")
+		}
+		var admission models.PeriodRequest
+		if err := basicRes.GetDal().First(&admission, dal.Where("request_id = ?", period.ID)); err != nil {
+			return err
+		}
+		if admission.PipelineID != task.PipelineId || admission.Instance != period.Instance || admission.Revision != period.Revision || admission.BlueprintID != period.Blueprint || admission.ConnectionID != period.Connection || admission.BoardID != period.Board || !admission.From.Equal(period.From) || !admission.Until.Equal(period.Until) {
+			return errors.BadInput.New("Period admission does not match running task")
+		}
+		if len(task.Subtasks) != len(periodcoverage.JiraSubtasks) {
+			return errors.BadInput.New("Period stages do not match contract")
+		}
+		for i, name := range periodcoverage.JiraSubtasks {
+			if task.Subtasks[i] != name {
+				return errors.BadInput.New("Period stages do not match contract")
+			}
+		}
+		// A resumed task must not combine successful stages from two source observations.
+		n, err := basicRes.GetDal().Count(dal.From(&models.Subtask{}), dal.Where("task_id = ? AND began_at IS NOT NULL", task.ID))
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			return errors.Default.New("Period task restart requires a new request identity")
+		}
+	}
 	logger := basicRes.GetLogger()
 	logger.Info("start plugin")
 	// find out all possible subtasks this plugin can offer
@@ -353,7 +391,7 @@ func RunPluginSubTasks(
 // withCollectionJournal observes only persisted pipeline tasks. DirectRun and
 // plugin test helpers have no durable identity and retain their original behavior.
 func withCollectionJournal(basicRes context.BasicRes, task *models.Task, entry plugin.SubTaskEntryPoint) plugin.SubTaskEntryPoint {
-	if task.PipelineId == 0 || task.ID == 0 || !basicRes.GetConfigReader().GetBool("CCI_COLLECTION_OBSERVATIONS_ENABLED") {
+	if task.PipelineId == 0 || task.ID == 0 || (!basicRes.GetConfigReader().GetBool("CCI_COLLECTION_OBSERVATIONS_ENABLED") && task.Options[periodcoverage.Option] == nil) {
 		return entry
 	}
 	return func(ctx plugin.SubTaskContext) errors.Error {

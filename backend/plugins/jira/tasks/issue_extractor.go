@@ -66,10 +66,7 @@ func ExtractIssues(subtaskCtx plugin.SubTaskContext) errors.Error {
 		SubtaskCommonArgs: &api.SubtaskCommonArgs{
 			SubTaskContext: subtaskCtx,
 			Table:          RAW_ISSUE_TABLE,
-			Params: JiraApiParams{
-				ConnectionId: data.Options.ConnectionId,
-				BoardId:      data.Options.BoardId,
-			},
+			Params:         issueRawParams(data),
 			SubtaskConfig: map[string]any{
 				"typeMappings":    mappings,
 				"storyPointField": data.Options.ScopeConfig.StoryPointField,

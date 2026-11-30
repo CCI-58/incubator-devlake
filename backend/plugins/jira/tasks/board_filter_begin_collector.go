@@ -56,6 +56,11 @@ func CollectBoardFilterBegin(taskCtx plugin.SubTaskContext) errors.Error {
 	logger.Info("collect board filter jql:%s", filterInfo.Jql)
 
 	jql := filterInfo.Jql
+	if data.Period != nil {
+		data.PeriodBoardJQL = jql
+		return nil
+	}
+
 	var record models.JiraBoard
 	err = db.First(&record, dal.Where("connection_id = ? AND board_id = ? ", data.Options.ConnectionId, data.Options.BoardId))
 	if err != nil {

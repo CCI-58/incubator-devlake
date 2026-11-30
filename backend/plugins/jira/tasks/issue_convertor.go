@@ -18,6 +18,7 @@ limitations under the License.
 package tasks
 
 import (
+	"encoding/json"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -58,11 +59,8 @@ func ConvertIssues(subtaskCtx plugin.SubTaskContext) errors.Error {
 		SubtaskCommonArgs: &api.SubtaskCommonArgs{
 			SubTaskContext: subtaskCtx,
 			Table:          RAW_ISSUE_TABLE,
-			Params: JiraApiParams{
-				ConnectionId: data.Options.ConnectionId,
-				BoardId:      data.Options.BoardId,
-			},
-			SubtaskConfig: mappings,
+			Params:         issueRawParams(data),
+			SubtaskConfig:  mappings,
 		},
 		Input: func(stateManager *api.SubtaskStateManager) (dal.Rows, errors.Error) {
 			clauses := []dal.Clause{
@@ -76,6 +74,13 @@ func ConvertIssues(subtaskCtx plugin.SubTaskContext) errors.Error {
 					data.Options.ConnectionId,
 					data.Options.BoardId,
 				),
+			}
+			if data.Period != nil {
+				params, err := json.Marshal(issueRawParams(data))
+				if err != nil {
+					return nil, errors.Convert(err)
+				}
+				clauses = append(clauses, dal.Where("_tool_jira_issues._raw_data_params = ?", string(params)))
 			}
 			if stateManager.IsIncremental() {
 				since := stateManager.GetSince()

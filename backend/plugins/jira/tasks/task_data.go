@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"fmt"
+	"github.com/apache/incubator-devlake/core/periodcoverage"
 
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/helpers/pluginhelper/api"
@@ -34,6 +35,10 @@ type JiraOptions struct {
 }
 
 type JiraTaskData struct {
+	Period         *periodcoverage.Request
+	PeriodBoardJQL string
+	PeriodAudit    *issuePeriodAudit
+
 	Options        *JiraOptions
 	ApiClient      *api.ApiAsyncClient
 	JiraServerInfo models.JiraServerInfo

@@ -55,10 +55,7 @@ func CollectIssues(taskCtx plugin.SubTaskContext) errors.Error {
 			This struct will be JSONEncoded and stored into database along with raw data itself, to identity minimal
 			set of data to be process, for example, we process JiraIssues by Board
 		*/
-		Params: JiraApiParams{
-			ConnectionId: data.Options.ConnectionId,
-			BoardId:      data.Options.BoardId,
-		},
+		Params: issueRawParams(data),
 		/*
 			Table store raw data
 		*/
@@ -82,6 +79,13 @@ func CollectIssues(taskCtx plugin.SubTaskContext) errors.Error {
 		jql = buildJQL(*apiCollector.GetSince(), loc)
 	}
 
+	if data.Period != nil {
+		if loc == nil {
+			return errors.Default.New("Jira timezone required for bounded collection")
+		}
+		jql = periodIssueJQL(data.Period, loc)
+		data.PeriodAudit = newIssuePeriodAudit(jql)
+	}
 	err = apiCollector.InitCollector(api.ApiCollectorArgs{
 		ApiClient: data.ApiClient,
 		PageSize:  data.Options.PageSize,
@@ -136,6 +140,11 @@ func CollectIssues(taskCtx plugin.SubTaskContext) errors.Error {
 			err = json.Unmarshal(blob, &data)
 			if err != nil {
 				return nil, errors.Convert(err)
+			}
+			if taskData := taskCtx.GetData().(*JiraTaskData); taskData.PeriodAudit != nil {
+				if auditErr := taskData.PeriodAudit.observe(blob); auditErr != nil {
+					return nil, errors.Default.Wrap(auditErr, "Jira period page unconfirmed")
+				}
 			}
 			return data.Issues, nil
 		},

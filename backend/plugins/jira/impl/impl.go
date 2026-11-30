@@ -25,6 +25,7 @@ import (
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	coreModels "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/periodcoverage"
 	"github.com/apache/incubator-devlake/core/plugin"
 	helper "github.com/apache/incubator-devlake/helpers/pluginhelper/api"
 	"github.com/apache/incubator-devlake/plugins/jira/api"
@@ -164,6 +165,7 @@ func (p Jira) SubTaskMetas() []plugin.SubTaskMeta {
 		tasks.ConvertAccountsMeta,
 
 		tasks.CollectBoardFilterEndMeta,
+		tasks.CaptureIssuePeriodMeta,
 	}
 }
 
@@ -251,6 +253,11 @@ func (p Jira) PrepareTaskData(taskCtx plugin.TaskContext, options map[string]int
 		JiraServerInfo: *info,
 	}
 
+	period, periodErr := periodcoverage.Decode(options)
+	if periodErr != nil {
+		return nil, errors.BadInput.Wrap(periodErr, "Invalid period request")
+	}
+	taskData.Period = period
 	return taskData, nil
 }
 
