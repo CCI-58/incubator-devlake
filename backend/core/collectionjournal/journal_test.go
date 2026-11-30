@@ -53,7 +53,7 @@ func TestJournalRecordsCursorInsteadOfTrustingFullSyncFlag(t *testing.T) {
 		require.Nil(t, err)
 		// The first/invalidation-driven collection may replace raw rows despite full_sync=0.
 		require.False(t, events[1].FullSync)
-		require.False(t, events[1].Incremental)
+		require.False(t, events[1].ManagerIncremental)
 		return done()
 	}, write)
 	require.Nil(t, err)

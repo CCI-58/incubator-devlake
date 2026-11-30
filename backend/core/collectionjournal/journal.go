@@ -87,7 +87,7 @@ func Start(ctx interface{}, stage, table, params, config string, incremental boo
 	record.HelperID = uuid.NewString()
 	record.Stage, record.RawTable = stage, table
 	record.ParamsHash, record.ConfigHash = hash(params), hash(config)
-	record.Incremental = incremental
+	record.ManagerIncremental = incremental
 	record.CursorSince, record.CursorUntil = copyTime(since), copyTime(until)
 	if err := j.emit(record, "HELPER_STARTED"); err != nil {
 		return nil, err

@@ -25,25 +25,25 @@ import (
 )
 
 type collectionObservation20261130 struct {
-	FormatVersion  int
-	ID             string `gorm:"primaryKey;type:varchar(36)"`
-	AttemptID      string `gorm:"type:varchar(36);index"`
-	HelperID       string `gorm:"type:varchar(36);index"`
-	PipelineID     uint64 `gorm:"index"`
-	TaskID         uint64 `gorm:"index"`
-	Plugin         string `gorm:"type:varchar(100)"`
-	Subtask        string `gorm:"type:varchar(255)"`
-	Event          string `gorm:"type:varchar(40)"`
-	Stage          string `gorm:"type:varchar(20)"`
-	RawTable       string `gorm:"type:varchar(255)"`
-	ParamsHash     string `gorm:"type:varchar(64)"`
-	ConfigHash     string `gorm:"type:varchar(64)"`
-	RequestedSince *time.Time
-	CursorSince    *time.Time
-	CursorUntil    *time.Time
-	Incremental    bool
-	FullSync       bool
-	RecordedAt     time.Time `gorm:"index"`
+	FormatVersion      int
+	ID                 string `gorm:"primaryKey;type:varchar(36)"`
+	AttemptID          string `gorm:"type:varchar(36);index"`
+	HelperID           string `gorm:"type:varchar(36);index"`
+	PipelineID         uint64 `gorm:"index"`
+	TaskID             uint64 `gorm:"index"`
+	Plugin             string `gorm:"type:varchar(100)"`
+	Subtask            string `gorm:"type:varchar(255)"`
+	Event              string `gorm:"type:varchar(40)"`
+	Stage              string `gorm:"type:varchar(20)"`
+	RawTable           string `gorm:"type:varchar(255)"`
+	ParamsHash         string `gorm:"type:varchar(64)"`
+	ConfigHash         string `gorm:"type:varchar(64)"`
+	RequestedSince     *time.Time
+	CursorSince        *time.Time
+	CursorUntil        *time.Time
+	ManagerIncremental bool
+	FullSync           bool
+	RecordedAt         time.Time `gorm:"index"`
 }
 
 func (collectionObservation20261130) TableName() string {

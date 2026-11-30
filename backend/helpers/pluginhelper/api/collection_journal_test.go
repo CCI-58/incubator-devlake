@@ -78,7 +78,7 @@ func TestJournalStatefulCollectorCapturesFirstAndEarlierLowerBound(t *testing.T)
 			}, func(r *models.CollectionObservation) errors.Error { events = append(events, *r); return nil })
 			require.Equal(t, fail, err != nil)
 			require.Equal(t, lower, *events[1].CursorSince)
-			require.False(t, events[1].Incremental)
+			require.False(t, events[1].ManagerIncremental)
 			require.False(t, events[1].FullSync)
 			names := []string{}
 			for _, e := range events {
