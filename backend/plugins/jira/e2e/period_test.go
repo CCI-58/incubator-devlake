@@ -58,9 +58,18 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 		&models.JiraIssue{}, &models.JiraBoardIssue{}, &models.JiraSprintIssue{},
 		&models.JiraIssueComment{}, &models.JiraIssueChangelogs{}, &models.JiraIssueChangelogItems{},
 		&models.JiraWorklog{}, &models.JiraAccount{}, &models.JiraIssueLabel{}, &models.JiraIssueRelationship{},
+		&models.JiraBoard{}, &models.JiraStatus{}, &ticket.Board{}, &coremodels.Pipeline{}, &coremodels.Subtask{},
 		&ticket.Issue{}, &ticket.IssueAssignee{}, &ticket.BoardIssue{}, &coremodels.Task{},
 		&coremodels.CollectorLatestState{}, &coremodels.SubtaskState{}, &coremodels.CollectionObservation{},
 	))
+	var migrated bool
+	for _, migration := range migrationscripts.All() {
+		if migration.Version() == 20261201000001 {
+			require.NoError(t, migration.Up(basic))
+			migrated = true
+		}
+	}
+	require.True(t, migrated, "period migration must be registered")
 	const connection = uint64(921)
 	const board = uint64(922)
 	r := periodcoverage.Request{ID: uuid.NewString(), Instance: uuid.NewString(), Revision: uuid.NewString(),
@@ -85,6 +94,12 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.URL.Path {
+		case "/api/2/serverInfo":
+			fmt.Fprint(w, `{"deploymentType":"Server","version":"9.0.0"}`)
+		case "/api/2/status":
+			fmt.Fprint(w, `[{"id":"6","name":"Closed","statusCategory":{"key":"done"}}]`)
+		case "/agile/1.0/board/922":
+			fmt.Fprint(w, `{"id":922,"name":"Period","type":"scrum","self":"https://jira.invalid/board/922"}`)
 		case "/api/2/myself", "/api/2/user":
 			fmt.Fprint(w, `{"timeZone":"UTC"}`)
 		case "/agile/1.0/board/922/issue", "/agile/1.0/board/923/issue":
@@ -128,6 +143,49 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 	conn.Token = "fixture-token"
 	conn.RateLimitPerHour = 100000
 	require.NoError(t, tester.Db.Save(&conn).Error)
+	// Run the actual durable runner first, with no FULL history and no domain issues.
+	// This exercises PrepareTaskData, every contracted subtask and success journals,
+	// rather than calling only the issue helpers that the ownership regression uses below.
+	oldPeriodFlag := tester.Cfg.GetBool("CCI_JIRA_PERIOD_ENABLED")
+	tester.Cfg.Set("CCI_JIRA_PERIOD_ENABLED", true)
+	defer tester.Cfg.Set("CCI_JIRA_PERIOD_ENABLED", oldPeriodFlag)
+	first := r
+	first.ID = uuid.NewString()
+	pipeline := coremodels.Pipeline{BlueprintId: first.Blueprint, TotalTasks: 1, Status: coremodels.TASK_CREATED, SyncPolicy: coremodels.SyncPolicy{TimeAfter: &first.From}}
+	require.NoError(t, tester.Db.Create(&pipeline).Error)
+	running := coremodels.Task{Plugin: "jira", PipelineId: pipeline.ID, Status: coremodels.TASK_CREATED, PipelineRow: 1,
+		Subtasks: append([]string(nil), periodcoverage.JiraSubtasks...), Options: map[string]interface{}{
+			"connectionId": connection, "boardId": board, "pageSize": 1, periodcoverage.Option: first}}
+	require.NoError(t, tester.Db.Create(&running).Error)
+	require.NoError(t, tester.Db.Create(&coremodels.PeriodRequest{RequestID: first.ID, Instance: first.Instance, Revision: first.Revision,
+		BlueprintID: first.Blueprint, ConnectionID: first.Connection, BoardID: first.Board, From: first.From, Until: first.Until,
+		PipelineID: pipeline.ID, CreatedAt: time.Now().UTC()}).Error)
+	require.NoError(t, runner.RunTask(context.Background(), basic, nil, running.ID))
+	require.NoError(t, tester.Db.First(&running, running.ID).Error)
+	require.Equal(t, coremodels.TASK_COMPLETED, running.Status)
+	var stages []coremodels.Subtask
+	require.NoError(t, tester.Db.Where("task_id = ?", running.ID).Find(&stages).Error)
+	require.Len(t, stages, len(periodcoverage.JiraSubtasks))
+	for _, stage := range stages {
+		require.NotNil(t, stage.FinishedAt, stage.Name)
+		require.False(t, stage.IsFailed, stage.Name)
+		var success int64
+		require.NoError(t, tester.Db.Model(&coremodels.CollectionObservation{}).Where("task_id = ? AND subtask = ? AND event = ?", running.ID, stage.Name, "SUBTASK_SUCCEEDED").Count(&success).Error)
+		require.Equal(t, int64(1), success, stage.Name)
+	}
+	var firstSnapshot coremodels.PeriodSnapshot
+	require.NoError(t, tester.Db.Where("request_id = ?", first.ID).First(&firstSnapshot).Error)
+	var firstFacts periodcoverage.Snapshot
+	require.NoError(t, json.Unmarshal([]byte(firstSnapshot.Payload), &firstFacts))
+	require.Len(t, firstFacts.Issues, 2)
+	require.Equal(t, uint(1440), *firstFacts.Issues[0].LeadMinutes)
+	require.Equal(t, uint(4320), *firstFacts.Issues[1].LeadMinutes)
+	var sharedCount int64
+	require.NoError(t, tester.Db.Model(&ticket.Issue{}).Where("id LIKE ?", "jira:JiraIssue:921:%").Count(&sharedCount).Error)
+	require.Zero(t, sharedCount)
+	// A resumed attempt must not join old successful stages to a new observation.
+	require.Error(t, runner.RunPluginSubTasks(context.Background(), basic, &running, impl.Jira{}, nil, &pipeline.SyncPolicy))
+
 	data := &tasks.JiraTaskData{Options: &tasks.JiraOptions{ConnectionId: connection, BoardId: board, PageSize: 1, ScopeConfig: &models.JiraScopeConfig{}}, Period: &r}
 	data.JiraServerInfo.DeploymentType = models.DeploymentServer
 	policy := &coremodels.SyncPolicy{TimeAfter: &r.From}
@@ -171,14 +229,6 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 		require.False(t, policy.FullSync, "period acquisition must never promote to FULL")
 		assertSharedUnchanged()
 	}
-	var migrated bool
-	for _, migration := range migrationscripts.All() {
-		if migration.Version() == 20261201000001 {
-			require.NoError(t, migration.Up(basic))
-			migrated = true
-		}
-	}
-	require.True(t, migrated, "period migration must be registered")
 	task := coremodels.Task{Plugin: "jira", PipelineId: 924}
 	require.NoError(t, tester.Db.Create(&task).Error)
 	admission := coremodels.PeriodRequest{RequestID: r.ID, Instance: r.Instance, Revision: r.Revision, BlueprintID: r.Blueprint, ConnectionID: r.Connection, BoardID: r.Board, From: r.From, Until: r.Until, PipelineID: 924, CreatedAt: time.Now().UTC()}
