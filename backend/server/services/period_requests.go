@@ -93,8 +93,8 @@ func PeriodRequest(request periodcoverage.Request, action string) (PeriodReceipt
 				return empty, e
 			}
 			// This capability certifies only one Jira board, not a partially supported mixed plan.
-			if !bp.Enable || bp.Mode != models.BLUEPRINT_MODE_NORMAL || len(bp.BeforePlan) != 0 || len(bp.AfterPlan) != 0 || len(bp.Connections) != 1 {
-				return empty, errors.BadInput.New("Jira-only period blueprint required")
+			if !bp.Enable || !bp.IsManual || bp.Mode != models.BLUEPRINT_MODE_NORMAL || len(bp.BeforePlan) != 0 || len(bp.AfterPlan) != 0 || len(bp.Connections) != 1 {
+				return empty, errors.BadInput.New("Manual Jira-only period blueprint required")
 			}
 			c := bp.Connections[0]
 			if c.PluginName != "jira" || c.ConnectionId != request.Connection || len(c.Scopes) != 1 || c.Scopes[0].ScopeId != strconv.FormatUint(request.Board, 10) {

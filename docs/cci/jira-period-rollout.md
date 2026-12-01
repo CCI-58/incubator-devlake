@@ -30,3 +30,5 @@ Before enabling:
 - Complete CCI request-to-publication/UI integration, audited-version promotion, restart and failure acceptance.
 
 No shared-table cleanup or configuration mutation is part of these operational instructions.
+
+The bounded request requires a manual Jira-only Blueprint (`isManual=true`), so native cron cannot collect outside the saved period. The CCI source-application step sets this field before restoring the Blueprint enable state. Immutable payloads are limited to 8 MiB; the escaped receipt fits the CCI dedicated 32 MiB response budget and 35 MB durable receipt limit. Exceeding the limit fails without issuing coverage.

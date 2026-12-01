@@ -63,7 +63,7 @@ func EncodeSnapshot(request Request, issues []IssueFacts) (string, error) {
 		issues = []IssueFacts{}
 	}
 	data, err := json.Marshal(Snapshot{Type: EvidenceType, Contract: Contract, Request: request, Issues: issues})
-	if err != nil || len(data) > 32*1024*1024 {
+	if err != nil || len(data) > 8*1024*1024 {
 		return "", fmt.Errorf("invalid period snapshot")
 	}
 	return string(data), nil
