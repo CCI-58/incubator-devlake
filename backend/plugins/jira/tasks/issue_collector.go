@@ -55,10 +55,7 @@ func CollectIssues(taskCtx plugin.SubTaskContext) errors.Error {
 			This struct will be JSONEncoded and stored into database along with raw data itself, to identity minimal
 			set of data to be process, for example, we process JiraIssues by Board
 		*/
-		Params: JiraApiParams{
-			ConnectionId: data.Options.ConnectionId,
-			BoardId:      data.Options.BoardId,
-		},
+		Params: issueRawParams(data),
 		/*
 			Table store raw data
 		*/
@@ -82,6 +79,13 @@ func CollectIssues(taskCtx plugin.SubTaskContext) errors.Error {
 		jql = buildJQL(*apiCollector.GetSince(), loc)
 	}
 
+	if data.Period != nil {
+		if loc == nil {
+			return errors.Default.New("Jira timezone required for bounded collection")
+		}
+		jql = periodIssueJQL(data.Period, loc)
+		data.PeriodAudit = newIssuePeriodAudit(jql)
+	}
 	err = apiCollector.InitCollector(api.ApiCollectorArgs{
 		ApiClient: data.ApiClient,
 		PageSize:  data.Options.PageSize,
@@ -137,6 +141,11 @@ func CollectIssues(taskCtx plugin.SubTaskContext) errors.Error {
 			if err != nil {
 				return nil, errors.Convert(err)
 			}
+			if taskData := taskCtx.GetData().(*JiraTaskData); taskData.PeriodAudit != nil {
+				if auditErr := taskData.PeriodAudit.observe(blob); auditErr != nil {
+					return nil, errors.Default.Wrap(auditErr, "Jira period page unconfirmed")
+				}
+			}
 			return data.Issues, nil
 		},
 	})
@@ -173,7 +182,11 @@ func getTimeZone(taskCtx plugin.SubTaskContext) (*time.Location, errors.Error) {
 	var resp *http.Response
 	var path string
 	var query url.Values
-	if strings.EqualFold(string(data.JiraServerInfo.DeploymentType), string(models.DeploymentServer)) {
+	if data.Period != nil {
+		// JQL uses the authenticated principal's timezone. PAT has no username;
+		// querying a named user is both unnecessary and potentially incorrect.
+		path = "api/2/myself"
+	} else if strings.EqualFold(string(data.JiraServerInfo.DeploymentType), string(models.DeploymentServer)) {
 		path = "api/2/user"
 		query = url.Values{"username": []string{conn.Username}}
 	} else {
@@ -190,12 +203,18 @@ func getTimeZone(taskCtx plugin.SubTaskContext) (*time.Location, errors.Error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if data.Period != nil && resp.StatusCode != http.StatusOK {
+		return nil, errors.Default.New("cannot read authenticated Jira timezone")
+	}
 	var timeZone struct {
 		TimeZone string `json:"timeZone"`
 	}
 	err = errors.Convert(json.NewDecoder(resp.Body).Decode(&timeZone))
 	if err != nil {
 		return nil, err
+	}
+	if data.Period != nil && timeZone.TimeZone == "" {
+		return nil, errors.Default.New("missing Jira timezone")
 	}
 	tz, err := errors.Convert01(time.LoadLocation(timeZone.TimeZone))
 	if err != nil {

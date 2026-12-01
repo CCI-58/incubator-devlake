@@ -53,6 +53,13 @@ func CollectBoardFilterEnd(taskCtx plugin.SubTaskContext) errors.Error {
 		return errors.Default.Wrap(err, fmt.Sprintf("error getting board filter jql for connection_id:%d board_id:%d", data.Options.ConnectionId, data.Options.BoardId))
 	}
 	jql := filterInfo.Jql
+	if data.Period != nil {
+		if data.PeriodBoardJQL != jql {
+			return errors.Default.New("Jira period board filter changed")
+		}
+		return nil
+	}
+
 	logger.Info("collect board filter jql:%s", jql)
 
 	// should not change

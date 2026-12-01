@@ -49,20 +49,16 @@ func ConvertIssues(subtaskCtx plugin.SubTaskContext) errors.Error {
 		return err
 	}
 
-	issueIdGen := didgen.NewDomainIdGenerator(&models.JiraIssue{})
-	accountIdGen := didgen.NewDomainIdGenerator(&models.JiraAccount{})
-	boardIdGen := didgen.NewDomainIdGenerator(&models.JiraBoard{})
-	boardId := boardIdGen.Generate(data.Options.ConnectionId, data.Options.BoardId)
+	if data.Period != nil {
+		return convertPeriodIssues(data, mappings)
+	}
 
 	converter, err := api.NewStatefulDataConverter(&api.StatefulDataConverterArgs[models.JiraIssue]{
 		SubtaskCommonArgs: &api.SubtaskCommonArgs{
 			SubTaskContext: subtaskCtx,
 			Table:          RAW_ISSUE_TABLE,
-			Params: JiraApiParams{
-				ConnectionId: data.Options.ConnectionId,
-				BoardId:      data.Options.BoardId,
-			},
-			SubtaskConfig: mappings,
+			Params:         issueRawParams(data),
+			SubtaskConfig:  mappings,
 		},
 		Input: func(stateManager *api.SubtaskStateManager) (dal.Rows, errors.Error) {
 			clauses := []dal.Clause{
@@ -77,6 +73,7 @@ func ConvertIssues(subtaskCtx plugin.SubTaskContext) errors.Error {
 					data.Options.BoardId,
 				),
 			}
+
 			if stateManager.IsIncremental() {
 				since := stateManager.GetSince()
 				if since != nil {
@@ -96,71 +93,7 @@ func ConvertIssues(subtaskCtx plugin.SubTaskContext) errors.Error {
 		// 	}
 		// 	return nil
 		// },
-		Convert: func(jiraIssue *models.JiraIssue) ([]interface{}, errors.Error) {
-			var result []interface{}
-			issue := &ticket.Issue{
-				DomainEntity: domainlayer.DomainEntity{
-					Id: issueIdGen.Generate(jiraIssue.ConnectionId, jiraIssue.IssueId),
-				},
-				Url:                     convertURL(jiraIssue.Self, jiraIssue.IssueKey),
-				IconURL:                 jiraIssue.IconURL,
-				IssueKey:                jiraIssue.IssueKey,
-				Title:                   jiraIssue.Summary,
-				Description:             jiraIssue.Description,
-				EpicKey:                 jiraIssue.EpicKey,
-				Type:                    jiraIssue.StdType,
-				OriginalType:            jiraIssue.Type,
-				Status:                  jiraIssue.StdStatus,
-				OriginalStatus:          jiraIssue.StatusName,
-				StoryPoint:              jiraIssue.StoryPoint,
-				OriginalEstimateMinutes: jiraIssue.OriginalEstimateMinutes,
-				ResolutionDate:          jiraIssue.ResolutionDate,
-				Priority:                jiraIssue.PriorityName,
-				CreatedDate:             &jiraIssue.Created,
-				UpdatedDate:             &jiraIssue.Updated,
-				LeadTimeMinutes:         jiraIssue.LeadTimeMinutes,
-				TimeSpentMinutes:        jiraIssue.SpentMinutes,
-				TimeRemainingMinutes:    &jiraIssue.RemainingEstimateMinutes,
-				OriginalProject:         jiraIssue.ProjectName,
-				Component:               jiraIssue.Components,
-				IsSubtask:               jiraIssue.Subtask,
-				DueDate:                 jiraIssue.DueDate,
-				FixVersions:             jiraIssue.FixVersions,
-			}
-			if jiraIssue.CreatorAccountId != "" {
-				issue.CreatorId = accountIdGen.Generate(data.Options.ConnectionId, jiraIssue.CreatorAccountId)
-			}
-			if jiraIssue.CreatorDisplayName != "" {
-				issue.CreatorName = jiraIssue.CreatorDisplayName
-			}
-			if jiraIssue.AssigneeDisplayName != "" {
-				issue.AssigneeName = jiraIssue.AssigneeDisplayName
-			}
-			if jiraIssue.ParentId != 0 {
-				issue.ParentIssueId = issueIdGen.Generate(data.Options.ConnectionId, jiraIssue.ParentId)
-			}
-			// only set type to subtask if no type mapping is set
-			mapped, ok := mappings.StdTypeMappings[jiraIssue.Type]
-			if !(ok && mapped != "") && jiraIssue.Subtask {
-				issue.Type = ticket.SUBTASK
-			}
-			result = append(result, issue)
-			if jiraIssue.AssigneeAccountId != "" {
-				issue.AssigneeId = accountIdGen.Generate(data.Options.ConnectionId, jiraIssue.AssigneeAccountId)
-				issueAssignee := &ticket.IssueAssignee{
-					IssueId:      issue.Id,
-					AssigneeId:   issue.AssigneeId,
-					AssigneeName: issue.AssigneeName,
-				}
-				result = append(result, issueAssignee)
-			}
-			boardIssue := &ticket.BoardIssue{
-				BoardId: boardId,
-				IssueId: issue.Id,
-			}
-			result = append(result, boardIssue)
-			return result, nil
-		},
+		Convert: newIssueConverter(data, mappings),
 	})
 
 	if err != nil {
@@ -201,4 +134,78 @@ func convertURL(api, issueKey string) string {
 	}
 	u.Path = filepath.Join(before, "browse", issueKey)
 	return u.String()
+}
+
+// newIssueConverter shares the exact conversion and cached ID generators.
+func newIssueConverter(data *JiraTaskData, mappings *typeMappings) func(*models.JiraIssue) ([]interface{}, errors.Error) {
+	issueIdGen := didgen.NewDomainIdGenerator(&models.JiraIssue{})
+	accountIdGen := didgen.NewDomainIdGenerator(&models.JiraAccount{})
+	boardIdGen := didgen.NewDomainIdGenerator(&models.JiraBoard{})
+	boardId := boardIdGen.Generate(data.Options.ConnectionId, data.Options.BoardId)
+
+	return func(jiraIssue *models.JiraIssue) ([]interface{}, errors.Error) {
+		var result []interface{}
+		issue := &ticket.Issue{
+			DomainEntity: domainlayer.DomainEntity{
+				Id: issueIdGen.Generate(jiraIssue.ConnectionId, jiraIssue.IssueId),
+			},
+			Url:                     convertURL(jiraIssue.Self, jiraIssue.IssueKey),
+			IconURL:                 jiraIssue.IconURL,
+			IssueKey:                jiraIssue.IssueKey,
+			Title:                   jiraIssue.Summary,
+			Description:             jiraIssue.Description,
+			EpicKey:                 jiraIssue.EpicKey,
+			Type:                    jiraIssue.StdType,
+			OriginalType:            jiraIssue.Type,
+			Status:                  jiraIssue.StdStatus,
+			OriginalStatus:          jiraIssue.StatusName,
+			StoryPoint:              jiraIssue.StoryPoint,
+			OriginalEstimateMinutes: jiraIssue.OriginalEstimateMinutes,
+			ResolutionDate:          jiraIssue.ResolutionDate,
+			Priority:                jiraIssue.PriorityName,
+			CreatedDate:             &jiraIssue.Created,
+			UpdatedDate:             &jiraIssue.Updated,
+			LeadTimeMinutes:         jiraIssue.LeadTimeMinutes,
+			TimeSpentMinutes:        jiraIssue.SpentMinutes,
+			TimeRemainingMinutes:    &jiraIssue.RemainingEstimateMinutes,
+			OriginalProject:         jiraIssue.ProjectName,
+			Component:               jiraIssue.Components,
+			IsSubtask:               jiraIssue.Subtask,
+			DueDate:                 jiraIssue.DueDate,
+			FixVersions:             jiraIssue.FixVersions,
+		}
+		if jiraIssue.CreatorAccountId != "" {
+			issue.CreatorId = accountIdGen.Generate(data.Options.ConnectionId, jiraIssue.CreatorAccountId)
+		}
+		if jiraIssue.CreatorDisplayName != "" {
+			issue.CreatorName = jiraIssue.CreatorDisplayName
+		}
+		if jiraIssue.AssigneeDisplayName != "" {
+			issue.AssigneeName = jiraIssue.AssigneeDisplayName
+		}
+		if jiraIssue.ParentId != 0 {
+			issue.ParentIssueId = issueIdGen.Generate(data.Options.ConnectionId, jiraIssue.ParentId)
+		}
+		// only set type to subtask if no type mapping is set
+		mapped, ok := mappings.StdTypeMappings[jiraIssue.Type]
+		if !(ok && mapped != "") && jiraIssue.Subtask {
+			issue.Type = ticket.SUBTASK
+		}
+		result = append(result, issue)
+		if jiraIssue.AssigneeAccountId != "" {
+			issue.AssigneeId = accountIdGen.Generate(data.Options.ConnectionId, jiraIssue.AssigneeAccountId)
+			issueAssignee := &ticket.IssueAssignee{
+				IssueId:      issue.Id,
+				AssigneeId:   issue.AssigneeId,
+				AssigneeName: issue.AssigneeName,
+			}
+			result = append(result, issueAssignee)
+		}
+		boardIssue := &ticket.BoardIssue{
+			BoardId: boardId,
+			IssueId: issue.Id,
+		}
+		result = append(result, boardIssue)
+		return result, nil
+	}
 }

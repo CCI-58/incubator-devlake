@@ -60,6 +60,7 @@ func (JiraBoard) TableName() string {
 }
 
 type JiraApiParams struct {
-	ConnectionId uint64
-	BoardId      uint64
+	PeriodRequest string `json:",omitempty"`
+	ConnectionId  uint64
+	BoardId       uint64
 }
