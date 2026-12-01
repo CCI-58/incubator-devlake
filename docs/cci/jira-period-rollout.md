@@ -32,3 +32,9 @@ Before enabling:
 No shared-table cleanup or configuration mutation is part of these operational instructions.
 
 The bounded request requires a manual Jira-only Blueprint (`isManual=true`), so native cron cannot collect outside the saved period. The CCI source-application step sets this field before restoring the Blueprint enable state. Immutable payloads are limited to 8 MiB; the escaped receipt fits the CCI dedicated 32 MiB response budget and 35 MB durable receipt limit. Exceeding the limit fails without issuing coverage.
+
+## Retention and capacity
+
+Each period request retains request-scoped `_raw_jira_api_issues` rows. The status, issue-type, issue-field and board subtasks still update shared metadata; they must not be deleted as request-local data. The 32 MiB input and 8 MiB snapshot limits bound one request, not total database growth. No automatic retention job is provided by this change.
+
+Before enabling sustained collection, approve a retention duration and capacity budget using the actual request volume, monitor raw/snapshot storage, and deliver a tested request-scoped cleanup job. Raw input may be removed only after a request is terminal and its immutable snapshot/receipt has been validated, with no running or recoverable task depending on it. Never truncate shared raw tables. Retain request tombstones and immutable snapshots while referenced by CCI coverage or published results; deleting them requires coordinated evidence retirement, not the raw-data retention rule. Until that cleanup and retention acceptance exists, keep the capability disabled outside bounded acceptance runs and stop new requests before the capacity budget is reached.
