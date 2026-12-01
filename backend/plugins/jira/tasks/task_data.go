@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"fmt"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/ticket"
 	"github.com/apache/incubator-devlake/core/periodcoverage"
 
 	"github.com/apache/incubator-devlake/core/errors"
@@ -35,9 +36,13 @@ type JiraOptions struct {
 }
 
 type JiraTaskData struct {
-	Period         *periodcoverage.Request
-	PeriodBoardJQL string
-	PeriodAudit    *issuePeriodAudit
+	Period               *periodcoverage.Request
+	PeriodBoardJQL       string
+	PeriodAudit          *issuePeriodAudit
+	periodExtracted      []*models.JiraIssue
+	periodConverted      []ticket.Issue
+	periodExtractedReady bool
+	periodConvertedReady bool
 
 	Options        *JiraOptions
 	ApiClient      *api.ApiAsyncClient

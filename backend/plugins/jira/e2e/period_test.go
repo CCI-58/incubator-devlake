@@ -85,24 +85,28 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.URL.Path {
-		case "/api/2/myself":
+		case "/api/2/myself", "/api/2/user":
 			fmt.Fprint(w, `{"timeZone":"UTC"}`)
-		case "/agile/1.0/board/922/issue":
-			if req.URL.Query().Get("jql") != "resolutiondate >= '2026/11/16 00:00' AND resolutiondate < '2026/11/21 00:00' ORDER BY created ASC, id ASC" {
+		case "/agile/1.0/board/922/issue", "/agile/1.0/board/923/issue":
+			if req.URL.Query().Get("jql") != "ORDER BY created ASC" && req.URL.Query().Get("jql") != "resolutiondate >= '2026/11/16 00:00' AND resolutiondate < '2026/11/21 00:00' ORDER BY created ASC, id ASC" {
 				w.WriteHeader(400)
 				return
+			}
+			pageRows := rows
+			if req.URL.Path == "/agile/1.0/board/923/issue" {
+				pageRows = []map[string]interface{}{issue("933", "2026-11-15T00:00:00.000+0000", "2026-11-16T00:00:00.000+0000")}
 			}
 			offset, _ := strconv.Atoi(req.URL.Query().Get("startAt"))
 			size, _ := strconv.Atoi(req.URL.Query().Get("maxResults"))
 			end := offset + size
-			if end > len(rows) {
-				end = len(rows)
+			if end > len(pageRows) {
+				end = len(pageRows)
 			}
 			if offset < 0 || offset > end || size <= 0 {
 				w.WriteHeader(400)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"startAt": offset, "total": len(rows), "issues": rows[offset:end]})
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"startAt": offset, "total": len(pageRows), "issues": pageRows[offset:end]})
 		case "/agile/1.0/board/922/configuration":
 			fmt.Fprint(w, `{"id":922,"filter":{"id":"923"}}`)
 		case "/api/2/filter/923":
@@ -133,9 +137,39 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 	client, err := tasks.NewJiraApiClient(ctx("prepare").TaskContext(), &conn)
 	require.NoError(t, err)
 	data.ApiClient = client
+
+	runFull := func(boardID uint64) {
+		ordinary := &tasks.JiraTaskData{Options: &tasks.JiraOptions{ConnectionId: connection, BoardId: boardID, PageSize: 1, ScopeConfig: &models.JiraScopeConfig{}}, ApiClient: client}
+		ordinary.JiraServerInfo.DeploymentType = models.DeploymentServer
+		policy := &coremodels.SyncPolicy{TriggerSyncPolicy: coremodels.TriggerSyncPolicy{FullSync: true}}
+		for _, meta := range []plugin.SubTaskMeta{tasks.CollectIssueFieldsMeta, tasks.ExtractIssueFieldsMeta, tasks.CollectIssueTypesMeta, tasks.ExtractIssueTypesMeta, tasks.CollectIssuesMeta, tasks.ExtractIssuesMeta, tasks.ConvertIssuesMeta} {
+			c := contextimpl.NewStandaloneSubTaskContext(context.Background(), basic, meta.Name, ordinary, "jira", policy)
+			require.NoError(t, meta.EntryPoint(c), meta.Name)
+		}
+	}
+	runFull(board)
+	runFull(923) // A different project/board shares this connection.
+	var originalTools []models.JiraIssue
+	var originalIssues []ticket.Issue
+	var originalBoards []ticket.BoardIssue
+	require.NoError(t, tester.Db.Where("connection_id = ?", connection).Order("issue_id").Find(&originalTools).Error)
+	require.NoError(t, tester.Db.Where("id LIKE ?", "jira:JiraIssue:921:%").Order("id").Find(&originalIssues).Error)
+	require.NoError(t, tester.Db.Where("board_id LIKE ?", "jira:JiraBoard:921:%").Order("board_id, issue_id").Find(&originalBoards).Error)
+	assertSharedUnchanged := func() {
+		var tools []models.JiraIssue
+		var issues []ticket.Issue
+		var boards []ticket.BoardIssue
+		require.NoError(t, tester.Db.Where("connection_id = ?", connection).Order("issue_id").Find(&tools).Error)
+		require.NoError(t, tester.Db.Where("id LIKE ?", "jira:JiraIssue:921:%").Order("id").Find(&issues).Error)
+		require.NoError(t, tester.Db.Where("board_id LIKE ?", "jira:JiraBoard:921:%").Order("board_id, issue_id").Find(&boards).Error)
+		require.Equal(t, originalTools, tools)
+		require.Equal(t, originalIssues, issues)
+		require.Equal(t, originalBoards, boards)
+	}
 	for _, meta := range []plugin.SubTaskMeta{tasks.CollectBoardFilterBeginMeta, tasks.CollectIssueFieldsMeta, tasks.ExtractIssueFieldsMeta, tasks.CollectIssueTypesMeta, tasks.ExtractIssueTypesMeta, tasks.CollectIssuesMeta, tasks.ExtractIssuesMeta, tasks.ConvertIssuesMeta} {
 		require.NoError(t, meta.EntryPoint(ctx(meta.Name)), meta.Name)
 		require.False(t, policy.FullSync, "period acquisition must never promote to FULL")
+		assertSharedUnchanged()
 	}
 	var migrated bool
 	for _, migration := range migrationscripts.All() {
@@ -162,4 +196,18 @@ func TestPeriodActualJiraAcquisition(t *testing.T) {
 	require.Equal(t, snapshot.PayloadHash, periodcoverage.Hash([]byte(snapshot.Payload)))
 	// Append-only evidence cannot be replaced by rerunning capture.
 	require.Error(t, tasks.CaptureIssuePeriod(ctx("captureIssuePeriod")))
+	assertSharedUnchanged() // Failure/duplicate capture cannot rewrite shared ownership either.
+	rows = rows[1:]         // Remove issue 931 from the first board, then use the unchanged legacy FULL path.
+	runFull(board)
+	var remaining []ticket.BoardIssue
+	require.NoError(t, tester.Db.Where("board_id LIKE ?", "jira:JiraBoard:921:%").Order("board_id, issue_id").Find(&remaining).Error)
+	require.Len(t, remaining, 2)
+	require.Equal(t, "jira:JiraIssue:921:932", remaining[0].IssueId)
+	require.Equal(t, "jira:JiraIssue:921:933", remaining[1].IssueId)
+	var removed int64
+	require.NoError(t, tester.Db.Model(&ticket.Issue{}).Where("id = ?", "jira:JiraIssue:921:931").Count(&removed).Error)
+	require.Zero(t, removed)
+	var retained coremodels.PeriodSnapshot
+	require.NoError(t, tester.Db.Where("request_id = ?", r.ID).First(&retained).Error)
+	require.Equal(t, snapshot.Payload, retained.Payload)
 }

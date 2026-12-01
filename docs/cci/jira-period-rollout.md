@@ -25,7 +25,7 @@ Before enabling:
 
 - Use a single writer process per DevLake database. Do not assume the process-local gate protects another backend or DirectRun process.
 - Measure queue, connection-gate wait, and collection durations with the actual shared connection / multi-board workload. Verify the CCI six-hour recovery deadline is not exceeded; do not count the gate log alone as acceptance.
-- Accept the normal FULL → period → issue removed from board → normal FULL sequence, including other projects sharing that connection. At present, period-owned raw-data parameters can escape the legacy FULL cleanup predicate. This remains an unresolved rollout blocker; do not enable the capability until ownership/cleanup is corrected and regression-tested.
+- Accept the normal FULL → period → issue removed from board → normal FULL sequence, including other projects sharing that connection. Period issue extraction/conversion now runs the normal transformation functions without persisting tool/domain issue rows. Only request-local raw input and the immutable final snapshot are stored. The HTTP regression exercises FULL → period → removal → FULL and checks that the other board and prior snapshot survive. Require both database CI runs to pass before accepting this change.
 - Pass PostgreSQL and MySQL migration CI using the registered migration, including with capability disabled.
 - Complete CCI request-to-publication/UI integration, audited-version promotion, restart and failure acceptance.
 

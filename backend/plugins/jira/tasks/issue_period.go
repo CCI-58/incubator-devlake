@@ -31,7 +31,6 @@ import (
 	"github.com/apache/incubator-devlake/core/errors"
 	coremodels "github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/didgen"
-	"github.com/apache/incubator-devlake/core/models/domainlayer/ticket"
 	"github.com/apache/incubator-devlake/core/periodcoverage"
 	"github.com/apache/incubator-devlake/core/plugin"
 	"github.com/apache/incubator-devlake/plugins/jira/models"
@@ -188,11 +187,10 @@ func CaptureIssuePeriod(ctx plugin.SubTaskContext) errors.Error {
 	if e := db.First(&task, dal.Where("pipeline_id = ? AND plugin = ?", request.PipelineID, "jira")); e != nil {
 		return e
 	}
-	params, _ := json.Marshal(issueRawParams(data))
-	var issues []ticket.Issue
-	if e := db.All(&issues, dal.Where("_raw_data_table = ? AND _raw_data_params = ?", "_raw_jira_api_issues", string(params))); e != nil {
-		return e
+	if !data.periodConvertedReady {
+		return errors.Default.New("Jira period conversion not completed")
 	}
+	issues := data.periodConverted
 	if len(issues) != data.PeriodAudit.total {
 		return errors.Default.New("Jira period conversion incomplete")
 	}
