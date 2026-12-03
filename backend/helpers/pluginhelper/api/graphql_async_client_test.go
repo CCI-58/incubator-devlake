@@ -137,3 +137,12 @@ func TestGraphqlRateRefreshFailureEndsWaitingQuery(t *testing.T) {
 		t.Fatal("rate failure left query waiting")
 	}
 }
+
+func TestGraphqlRetryBackoffIsBounded(t *testing.T) {
+	for attempt, seconds := range []int{1, 2, 4, 8, 16, 30, 30, 30} {
+		require.Equal(t, time.Duration(seconds)*time.Second, graphqlRetryDelay(time.Second, attempt))
+	}
+	require.Equal(t, 30*time.Second, graphqlRetryDelay(time.Hour, 1000000))
+	require.Equal(t, time.Duration(0), graphqlRetryDelay(0, 1000000))
+	require.Equal(t, 2*time.Millisecond, graphqlRetryDelay(time.Millisecond, 1))
+}

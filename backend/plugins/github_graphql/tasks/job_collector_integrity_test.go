@@ -40,7 +40,7 @@ func TestBatchJobsCollectEveryPageAndSuite(t *testing.T) {
 	first.CheckSuite.CheckRuns.PageInfo.HasNextPage = true
 	first.CheckSuite.CheckRuns.PageInfo.EndCursor = "cursor20"
 	calls := 0
-	parser := createJobResponseParser(&JobCollectionConfig{Mode: JOB_COLLECTION_MODE_BATCHING, PageSize: 20}, nil,
+	parser := createJobResponseParser(&JobCollectionConfig{Mode: DEFAULT_JOB_COLLECTION_MODE, PageSize: DEFAULT_BATCHING_PAGE_SIZE}, nil,
 		func(q interface{}, vars map[string]interface{}) ([]graphql.DataError, error) {
 			calls++
 			require.Equal(t, graphql.ID("suite1"), vars["id"])
@@ -62,6 +62,21 @@ func TestBatchJobsCollectEveryPageAndSuite(t *testing.T) {
 	require.NoError(t, json.Unmarshal(messages[22], &last))
 	require.Equal(t, 2, last.RunId)
 }
+func TestBatchJobsDefaultDoesNotFetchExtraPagesForSmallSuites(t *testing.T) {
+	nodes := make([]GraphqlQueryCheckSuite, 0, DEFAULT_BATCHING_INPUT_STEP)
+	for i := 0; i < DEFAULT_BATCHING_INPUT_STEP; i++ {
+		nodes = append(nodes, jobSuite(fmt.Sprint(i), i+1, 2))
+	}
+	parser := createJobResponseParser(&JobCollectionConfig{Mode: DEFAULT_JOB_COLLECTION_MODE, PageSize: DEFAULT_BATCHING_PAGE_SIZE}, nil,
+		func(interface{}, map[string]interface{}) ([]graphql.DataError, error) {
+			t.Fatal("unexpected extra request")
+			return nil, nil
+		})
+	messages, err := parser(&GraphqlQueryCheckRunWrapperBatch{Node: nodes})
+	require.NoError(t, err)
+	require.Len(t, messages, 20)
+}
+
 func TestOldOrUndatedJobDoesNotHideLaterJobs(t *testing.T) {
 	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	old := since.Add(-time.Hour)

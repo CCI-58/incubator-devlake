@@ -192,8 +192,9 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 		if attempt+1 == apiClient.maxRetry {
 			break
 		}
-		apiClient.logger.Warn(err, "retry #%d graphql calling after %s", attempt+1, apiClient.waitBeforeRetry)
-		timer := time.NewTimer(apiClient.waitBeforeRetry)
+		delay := graphqlRetryDelay(apiClient.waitBeforeRetry, attempt)
+		apiClient.logger.Warn(err, "retry #%d graphql calling after %s", attempt+1, delay)
+		timer := time.NewTimer(delay)
 		select {
 		case <-apiClient.ctx.Done():
 			timer.Stop()
@@ -202,6 +203,25 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 		}
 	}
 	return nil, errors.Default.Wrap(lastErr, fmt.Sprintf("GraphQL query failed after %d attempts", apiClient.maxRetry))
+}
+
+// Keep transient failures from causing rapid retries without reusing the HTTP timeout.
+func graphqlRetryDelay(initial time.Duration, attempt int) time.Duration {
+	const maximum = 30 * time.Second
+	if initial <= 0 {
+		return 0
+	}
+	delay := initial
+	for i := 0; i < attempt && delay < maximum; i++ {
+		if delay >= maximum/2 {
+			return maximum
+		}
+		delay *= 2
+	}
+	if delay > maximum {
+		return maximum
+	}
+	return delay
 }
 
 // NextTick to return the NextTick of scheduler

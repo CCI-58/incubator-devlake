@@ -44,7 +44,7 @@ const (
 // Set the collection mode here
 // BATCHING: Query multiple first pages, then follow each suite cursor.
 // PAGINATING: Query one run at a time with full pagination (complete data, more API calls)
-const DEFAULT_JOB_COLLECTION_MODE = JOB_COLLECTION_MODE_PAGINATING
+const DEFAULT_JOB_COLLECTION_MODE = JOB_COLLECTION_MODE_BATCHING
 
 // Mode-specific configuration
 const (
