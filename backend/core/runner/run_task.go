@@ -517,6 +517,9 @@ func ensureSubtaskRecords(db dal.Dal, taskID uint64, wanted []models.Subtask) er
 }
 
 func recordSubtask(basicRes context.BasicRes, subtask *models.Subtask) {
+	if subtask.TaskID == 0 {
+		return
+	}
 	where := dal.Where("task_id = ? and name = ?", subtask.TaskID, subtask.Name)
 	if err := basicRes.GetDal().UpdateColumns(subtask, []dal.DalSet{
 		{ColumnName: "began_at", Value: subtask.BeganAt},

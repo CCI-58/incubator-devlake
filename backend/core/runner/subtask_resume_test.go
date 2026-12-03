@@ -94,3 +94,9 @@ func TestFailedOrPanickedSubtaskCannotBeSkippedOnResume(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeDirectRunDoesNotMutatePersistedEvidence(t *testing.T) {
+	db := &resumeDal{}
+	require.NoError(t, runSubtask(journalResources{db: db}, journalSubContext{}, 0, 1, func(plugin.SubTaskContext) errors.Error { return nil }))
+	require.Empty(t, db.updates)
+}
