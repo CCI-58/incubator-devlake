@@ -332,8 +332,10 @@ func RunPluginSubTasks(
 		}
 		subtask = append(subtask, s)
 	}
-	if err := basicRes.GetDal().CreateOrUpdate(subtask); err != nil {
-		basicRes.GetLogger().Error(err, "error writing subtask list to DB")
+	if task.ID > 0 {
+		if err := ensureSubtaskRecords(basicRes.GetDal(), task.ID, subtask); err != nil {
+			return errors.Default.Wrap(err, "error writing subtask list to DB")
+		}
 	}
 
 	// execute subtasks in order
@@ -362,7 +364,7 @@ func RunPluginSubTasks(
 		if !subtaskMeta.ForceRunOnResume {
 			if task.ID > 0 {
 				sfc := errors.Must1(basicRes.GetDal().Count(
-					dal.From(&models.Subtask{}), dal.Where("task_id = ? AND name = ? AND finished_at IS NOT NULL", task.ID, subtaskMeta.Name),
+					dal.From(&models.Subtask{}), dal.Where("task_id = ? AND name = ? AND finished_at IS NOT NULL AND is_failed = ?", task.ID, subtaskMeta.Name, false),
 				),
 				)
 				subtaskFinished = sfc > 0
@@ -474,15 +476,44 @@ func runSubtask(
 		BeganAt: &beginAt,
 	}
 	recordSubtask(basicRes, subtask)
+	succeeded := false
 	// defer to record subtask status
 	defer func() {
 		finishedAt := time.Now()
 		subtask.FinishedAt = &finishedAt
+		subtask.IsFailed = !succeeded
 		subtask.SpentSeconds = finishedAt.Unix() - beginAt.Unix()
 
 		recordSubtask(basicRes, subtask)
 	}()
-	return entryPoint(ctx)
+	err := entryPoint(ctx)
+	succeeded = err == nil
+	return err
+}
+
+// A resumed task must reuse its original evidence instead of inserting ID-less copies.
+// Ambiguous historical records require a fresh collection, not invented success evidence.
+func ensureSubtaskRecords(db dal.Dal, taskID uint64, wanted []models.Subtask) errors.Error {
+	var existing []models.Subtask
+	if err := db.All(&existing, dal.Where("task_id = ?", taskID)); err != nil {
+		return err
+	}
+	names := make(map[string]bool, len(existing))
+	for _, record := range existing {
+		if names[record.Name] {
+			return errors.Default.New(fmt.Sprintf("duplicate subtask evidence for task %d: %s; start a new collection", taskID, record.Name))
+		}
+		names[record.Name] = true
+	}
+	for i := range wanted {
+		if !names[wanted[i].Name] {
+			if err := db.Create(&wanted[i]); err != nil {
+				return err
+			}
+			names[wanted[i].Name] = true
+		}
+	}
+	return nil
 }
 
 func recordSubtask(basicRes context.BasicRes, subtask *models.Subtask) {
@@ -493,6 +524,8 @@ func recordSubtask(basicRes context.BasicRes, subtask *models.Subtask) {
 		{ColumnName: "spent_seconds", Value: subtask.SpentSeconds},
 		//{ColumnName: "finished_records", Value: subtask.FinishedRecords}, // FinishedRecords is zero always.
 		{ColumnName: "number", Value: subtask.Number},
+		{ColumnName: "is_failed", Value: subtask.IsFailed},
+		{ColumnName: "message", Value: subtask.Message},
 	}, where); err != nil {
 		basicRes.GetLogger().Error(err, "error writing subtask %d status to DB: %v", subtask.ID)
 	}

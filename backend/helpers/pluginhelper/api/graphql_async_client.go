@@ -68,28 +68,25 @@ func CreateAsyncGraphqlClient(
 	if getRateRemaining != nil {
 		rateRemaining, resetAt, err := getRateRemaining(taskCtx.GetContext(), graphqlClient, logger)
 		if err != nil {
-			panic(err)
+			cancel()
+			return nil, err
 		}
 		graphqlAsyncClient.updateRateRemaining(rateRemaining, resetAt)
 	}
 
-	// load retry/timeout from configuration
-	// use API_RETRY as max retry time
-	// use API_TIMEOUT as retry before wait seconds to confirm the prev request finish
-	timeout := 30 * time.Second
+	// HTTP timeouts bound a request; they must not become a delay between attempts.
 	retry, err := utils.StrToIntOr(taskCtx.GetConfig("API_RETRY"), 3)
-	if err != nil {
-		return nil, errors.BadInput.Wrap(err, "failed to parse API_RETRY")
+	if err != nil || retry < 1 {
+		cancel()
+		return nil, errors.BadInput.New("API_RETRY must be a positive integer")
 	}
-	timeoutConf := taskCtx.GetConfig("API_TIMEOUT")
-	if timeoutConf != "" {
-		// override timeout value if API_TIMEOUT is provided
-		timeout, err = errors.Convert01(time.ParseDuration(timeoutConf))
-		if err != nil {
-			return nil, errors.BadInput.Wrap(err, "failed to parse API_TIMEOUT")
-		}
-	}
-	graphqlAsyncClient.SetMaxRetry(retry, timeout)
+	graphqlAsyncClient.SetMaxRetry(retry, time.Second)
+	go func() {
+		<-ctxWithCancel.Done()
+		graphqlAsyncClient.rateExhaustCond.L.Lock()
+		graphqlAsyncClient.rateExhaustCond.Broadcast()
+		graphqlAsyncClient.rateExhaustCond.L.Unlock()
+	}()
 
 	return graphqlAsyncClient, nil
 }
@@ -110,10 +107,12 @@ func (apiClient *GraphqlAsyncClient) SetMaxRetry(
 
 // updateRateRemaining call getRateRemaining to update rateRemaining periodically
 func (apiClient *GraphqlAsyncClient) updateRateRemaining(rateRemaining int, resetAt *time.Time) {
+	apiClient.rateExhaustCond.L.Lock()
 	apiClient.rateRemaining = rateRemaining
 	if rateRemaining > 0 {
 		apiClient.rateExhaustCond.Signal()
 	}
+	apiClient.rateExhaustCond.L.Unlock()
 	go func() {
 		nextDuring := 3 * time.Minute
 		if resetAt != nil && resetAt.After(time.Now()) {
@@ -126,7 +125,12 @@ func (apiClient *GraphqlAsyncClient) updateRateRemaining(rateRemaining int, rese
 		case <-time.After(nextDuring):
 			newRateRemaining, newResetAt, err := apiClient.getRateRemaining(apiClient.ctx, apiClient.client, apiClient.logger)
 			if err != nil {
-				panic(err)
+				if apiClient.ctx.Err() != nil {
+					return
+				}
+				apiClient.logger.Warn(err, "could not refresh GraphQL rate limit")
+				apiClient.updateRateRemaining(0, nil)
+				return
 			}
 			apiClient.updateRateRemaining(newRateRemaining, newResetAt)
 		}
@@ -149,44 +153,42 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 	defer apiClient.mu.Unlock()
 
 	apiClient.rateExhaustCond.L.Lock()
-	defer apiClient.rateExhaustCond.L.Unlock()
-	for apiClient.rateRemaining <= 0 {
+	for apiClient.getRateRemaining != nil && apiClient.rateRemaining <= 0 && apiClient.ctx.Err() == nil {
 		apiClient.logger.Info(`rate limit remaining exhausted, waiting for next period.`)
 		apiClient.rateExhaustCond.Wait()
 	}
+	apiClient.rateExhaustCond.L.Unlock()
 
-	retryTime := 0
-	var err error
-	//  if it needs retry, check and retry
-	for retryTime < apiClient.maxRetry {
-		select {
-		case <-apiClient.ctx.Done():
-			return nil, nil
-		default:
-			var dataErrors []graphql.DataError
-			dataErrors, err := apiClient.client.Query(apiClient.ctx, q, variables)
-			if err == context.Canceled {
-				return nil, err
-			}
-			if err != nil {
-				apiClient.logger.Warn(err, "retry #%d graphql calling after %ds", retryTime, apiClient.waitBeforeRetry/time.Second)
-				retryTime++
-				<-time.After(apiClient.waitBeforeRetry)
-				continue
-			}
-			if dataErrors != nil {
-				return dataErrors, nil
-			}
+	var lastErr error
+	for attempt := 0; attempt < apiClient.maxRetry; attempt++ {
+		if err := apiClient.ctx.Err(); err != nil {
+			return nil, err
+		}
+		dataErrors, err := apiClient.client.Query(apiClient.ctx, q, variables)
+		if err == nil {
 			cost := 1
 			if apiClient.getRateCost != nil {
 				cost = apiClient.getRateCost(q)
 			}
+			apiClient.rateExhaustCond.L.Lock()
 			apiClient.rateRemaining -= cost
-			apiClient.logger.Debug(`query cost %d in %v`, cost, variables)
-			return nil, nil
+			apiClient.rateExhaustCond.L.Unlock()
+			return dataErrors, nil
+		}
+		lastErr = err
+		if attempt+1 == apiClient.maxRetry {
+			break
+		}
+		apiClient.logger.Warn(err, "retry #%d graphql calling after %s", attempt+1, apiClient.waitBeforeRetry)
+		timer := time.NewTimer(apiClient.waitBeforeRetry)
+		select {
+		case <-apiClient.ctx.Done():
+			timer.Stop()
+			return nil, apiClient.ctx.Err()
+		case <-timer.C:
 		}
 	}
-	return nil, errors.Default.Wrap(err, fmt.Sprintf("got error when querying GraphQL (from the %dth retry)", retryTime))
+	return nil, errors.Default.Wrap(lastErr, fmt.Sprintf("GraphQL query failed after %d attempts", apiClient.maxRetry))
 }
 
 // NextTick to return the NextTick of scheduler
@@ -194,18 +196,12 @@ func (apiClient *GraphqlAsyncClient) NextTick(task func() errors.Error, taskErro
 	// to make sure task will be enqueued
 	apiClient.waitGroup.Add(1)
 	go func() {
-		select {
-		case <-apiClient.ctx.Done():
+		defer apiClient.waitGroup.Done()
+		if err := apiClient.ctx.Err(); err != nil {
+			taskErrorChecker(err)
 			return
-		default:
-			go func() {
-				// if set waitGroup done here, a serial of goroutine will block until sub-goroutine finish.
-				// But if done out of this go func, so task will run after waitGroup finish
-				// I have no idea about this now...
-				defer apiClient.waitGroup.Done()
-				taskErrorChecker(task())
-			}()
 		}
+		taskErrorChecker(task())
 	}()
 }
 

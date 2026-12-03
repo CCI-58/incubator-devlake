@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/apache/incubator-devlake/core/dal"
@@ -84,6 +85,7 @@ type GraphqlCollectorArgs struct {
 
 // GraphqlCollector help you collect data from Graphql services
 type GraphqlCollector struct {
+	errorsMu sync.Mutex
 	*RawDataSubTask
 	args         *GraphqlCollectorArgs
 	workerErrors []error
@@ -220,6 +222,7 @@ func (collector *GraphqlCollector) exec(input interface{}) {
 // fetchOneByOne fetches data of all pages for APIs that return paging information
 func (collector *GraphqlCollector) fetchOneByOne(reqData *GraphqlRequestData) {
 	// fetch first page
+	seenCursors := make(map[string]bool)
 	var fetchNextPage func(query interface{}) errors.Error
 	fetchNextPage = func(query interface{}) errors.Error {
 		pageInfo, err := collector.args.GetPageInfo(query, collector.args)
@@ -230,6 +233,10 @@ func (collector *GraphqlCollector) fetchOneByOne(reqData *GraphqlRequestData) {
 			return errors.Default.New("fetchPagesDetermined got pageInfo is nil")
 		}
 		if pageInfo.HasNextPage {
+			if pageInfo.EndCursor == "" || seenCursors[pageInfo.EndCursor] {
+				return errors.Default.New("GraphQL pagination did not advance")
+			}
+			seenCursors[pageInfo.EndCursor] = true
 			collector.args.GraphqlClient.NextTick(func() errors.Error {
 				reqDataTemp := &GraphqlRequestData{
 					Pager: &CursorPager{
@@ -291,7 +298,7 @@ func (collector *GraphqlCollector) fetchAsync(reqData *GraphqlRequestData, handl
 		return
 	}
 
-	results, err := collector.args.ResponseParser(query)
+	results, parseErr := collector.args.ResponseParser(query)
 	for _, result := range results {
 		row := &RawData{
 			Params: collector.params,
@@ -306,12 +313,12 @@ func (collector *GraphqlCollector) fetchAsync(reqData *GraphqlRequestData, handl
 			return
 		}
 	}
-	if err != nil {
-		if errors.Is(err, ErrFinishCollect) {
+	if parseErr != nil {
+		if errors.Is(parseErr, ErrFinishCollect) {
 			logger.Info("collector finish by parser")
 			handler = nil
 		} else {
-			collector.checkError(errors.Default.Wrap(err, `not parsed response in graphql collector`))
+			collector.checkError(errors.Default.Wrap(parseErr, `not parsed response in graphql collector`))
 			return
 		}
 	}
@@ -331,11 +338,15 @@ func (collector *GraphqlCollector) checkError(err error) {
 	if err == nil {
 		return
 	}
+	collector.errorsMu.Lock()
+	defer collector.errorsMu.Unlock()
 	collector.workerErrors = append(collector.workerErrors, err)
 }
 
 // HasError return if any error occurred
 func (collector *GraphqlCollector) HasError() bool {
+	collector.errorsMu.Lock()
+	defer collector.errorsMu.Unlock()
 	return len(collector.workerErrors) > 0
 }
 
