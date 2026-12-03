@@ -467,7 +467,7 @@ func runSubtask(
 	parentID uint64,
 	subtaskNumber int,
 	entryPoint plugin.SubTaskEntryPoint,
-) errors.Error {
+) (err errors.Error) {
 	beginAt := time.Now()
 	subtask := &models.Subtask{
 		Name:    ctx.GetName(),
@@ -475,7 +475,9 @@ func runSubtask(
 		Number:  subtaskNumber,
 		BeganAt: &beginAt,
 	}
-	recordSubtask(basicRes, subtask)
+	if err := recordSubtask(basicRes, subtask); err != nil {
+		return err
+	}
 	succeeded := false
 	// defer to record subtask status
 	defer func() {
@@ -484,9 +486,15 @@ func runSubtask(
 		subtask.IsFailed = !succeeded
 		subtask.SpentSeconds = finishedAt.Unix() - beginAt.Unix()
 
-		recordSubtask(basicRes, subtask)
+		if writeErr := recordSubtask(basicRes, subtask); writeErr != nil {
+			if err == nil {
+				err = writeErr
+			} else {
+				err = errors.Default.Combine([]error{err, writeErr})
+			}
+		}
 	}()
-	err := entryPoint(ctx)
+	err = entryPoint(ctx)
 	succeeded = err == nil
 	return err
 }
@@ -516,9 +524,9 @@ func ensureSubtaskRecords(db dal.Dal, taskID uint64, wanted []models.Subtask) er
 	return nil
 }
 
-func recordSubtask(basicRes context.BasicRes, subtask *models.Subtask) {
+func recordSubtask(basicRes context.BasicRes, subtask *models.Subtask) errors.Error {
 	if subtask.TaskID == 0 {
-		return
+		return nil
 	}
 	where := dal.Where("task_id = ? and name = ?", subtask.TaskID, subtask.Name)
 	if err := basicRes.GetDal().UpdateColumns(subtask, []dal.DalSet{
@@ -530,8 +538,9 @@ func recordSubtask(basicRes context.BasicRes, subtask *models.Subtask) {
 		{ColumnName: "is_failed", Value: subtask.IsFailed},
 		{ColumnName: "message", Value: subtask.Message},
 	}, where); err != nil {
-		basicRes.GetLogger().Error(err, "error writing subtask %d status to DB: %v", subtask.ID)
+		return errors.Default.Wrap(err, "error writing subtask status to DB")
 	}
+	return nil
 }
 
 func getTaskLogger(parentLogger log.Logger, task *models.Task) (log.Logger, errors.Error) {

@@ -29,9 +29,10 @@ import (
 
 type resumeDal struct {
 	dal.Dal
-	records []models.Subtask
-	fail    errors.Error
-	updates []models.Subtask
+	records   []models.Subtask
+	fail      errors.Error
+	updates   []models.Subtask
+	failWrite int
 }
 
 func (d *resumeDal) All(dst interface{}, clauses ...dal.Clause) errors.Error {
@@ -47,6 +48,9 @@ func (d *resumeDal) Create(entity interface{}, clauses ...dal.Clause) errors.Err
 }
 func (d *resumeDal) UpdateColumns(entity interface{}, sets []dal.DalSet, clauses ...dal.Clause) errors.Error {
 	d.updates = append(d.updates, *entity.(*models.Subtask))
+	if len(d.updates) == d.failWrite {
+		return errors.Default.New("evidence write failed")
+	}
 	return nil
 }
 func TestResumeReusesOriginalEvidence(t *testing.T) {
@@ -99,4 +103,14 @@ func TestResumeDirectRunDoesNotMutatePersistedEvidence(t *testing.T) {
 	db := &resumeDal{}
 	require.NoError(t, runSubtask(journalResources{db: db}, journalSubContext{}, 0, 1, func(plugin.SubTaskContext) errors.Error { return nil }))
 	require.Empty(t, db.updates)
+}
+
+func TestResumeEvidenceWriteFailureCannotSucceed(t *testing.T) {
+	for _, at := range []int{1, 2} {
+		db := &resumeDal{failWrite: at}
+		called := false
+		err := runSubtask(journalResources{db: db}, journalSubContext{}, 9, 1, func(plugin.SubTaskContext) errors.Error { called = true; return nil })
+		require.ErrorContains(t, err, "evidence write failed")
+		require.Equal(t, at == 2, called)
+	}
 }
