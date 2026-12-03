@@ -222,7 +222,7 @@ func (p GithubGraphql) PrepareTaskData(taskCtx plugin.TaskContext, options map[s
 	graphqlClient, err := helper.CreateAsyncGraphqlClient(taskCtx, client, taskCtx.GetLogger(),
 		func(ctx context.Context, client *graphql.Client, logger log.Logger) (rateRemaining int, resetAt *time.Time, err errors.Error) {
 			var query GraphQueryRateLimit
-			dataErrors, err := errors.Convert01(client.Query(taskCtx.GetContext(), &query, nil))
+			dataErrors, err := errors.Convert01(client.Query(ctx, &query, nil))
 			if err != nil {
 				return 0, nil, err
 			}
