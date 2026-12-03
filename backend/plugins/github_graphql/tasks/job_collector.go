@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -41,14 +42,14 @@ const (
 )
 
 // Set the collection mode here
-// BATCHING: Query multiple runs at once, no pagination (may miss jobs if >20 per run)
+// BATCHING: Query multiple first pages, then follow each suite cursor.
 // PAGINATING: Query one run at a time with full pagination (complete data, more API calls)
 const DEFAULT_JOB_COLLECTION_MODE = JOB_COLLECTION_MODE_BATCHING
 
 // Mode-specific configuration
 const (
 	DEFAULT_BATCHING_INPUT_STEP  = 10 // Number of runs per request in BATCHING mode (must be > 1)
-	DEFAULT_BATCHING_PAGE_SIZE   = 20 // Jobs per run in BATCHING mode (no pagination)
+	DEFAULT_BATCHING_PAGE_SIZE   = 20 // Jobs per page in BATCHING mode
 	PAGINATING_INPUT_STEP        = 1  // Number of runs per request in PAGINATING mode (always 1)
 	DEFAULT_PAGINATING_PAGE_SIZE = 50 // Jobs per page in PAGINATING mode (with pagination)
 )
@@ -319,64 +320,13 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 	}
 
 	err = apiCollector.InitGraphQLCollector(helper.GraphqlCollectorArgs{
-		Input:         iterator,
-		InputStep:     config.InputStep,
-		GraphqlClient: data.GraphqlClient,
-		BuildQuery:    buildQueryFunc,
-		GetPageInfo:   getPageInfoFunc, // nil for BATCHING, function for PAGINATING
-		ResponseParser: func(queryWrapper any) (messages []json.RawMessage, err errors.Error) {
-			if config.Mode == JOB_COLLECTION_MODE_PAGINATING {
-				// Single node processing
-				query := queryWrapper.(*GraphqlQueryCheckRunWrapperSingle)
-				node := query.Node
-				runId := node.CheckSuite.WorkflowRun.DatabaseId
-
-				for _, checkRun := range node.CheckSuite.CheckRuns.Nodes {
-					dbCheckRun := &DbCheckRun{
-						RunId:                runId,
-						GraphqlQueryCheckRun: &checkRun,
-					}
-					// A checkRun without a startedAt time is a run that was never started (skipped), GitHub returns
-					// a ZeroTime (Due to the GO implementation) for startedAt, so we need to check for that here.
-					dbCheckRun.StartedAt = utils.NilIfZeroTime(dbCheckRun.StartedAt)
-					dbCheckRun.CompletedAt = utils.NilIfZeroTime(dbCheckRun.CompletedAt)
-					updatedAt := dbCheckRun.StartedAt
-					if dbCheckRun.CompletedAt != nil {
-						updatedAt = dbCheckRun.CompletedAt
-					}
-					if apiCollector.GetSince() != nil && !apiCollector.GetSince().Before(*updatedAt) {
-						return messages, helper.ErrFinishCollect
-					}
-					messages = append(messages, errors.Must1(json.Marshal(dbCheckRun)))
-				}
-			} else {
-				// Batch processing (multiple nodes)
-				query := queryWrapper.(*GraphqlQueryCheckRunWrapperBatch)
-				for _, node := range query.Node {
-					runId := node.CheckSuite.WorkflowRun.DatabaseId
-					for _, checkRun := range node.CheckSuite.CheckRuns.Nodes {
-						dbCheckRun := &DbCheckRun{
-							RunId:                runId,
-							GraphqlQueryCheckRun: &checkRun,
-						}
-						// A checkRun without a startedAt time is a run that was never started (skipped), GitHub returns
-						// a ZeroTime (Due to the GO implementation) for startedAt, so we need to check for that here.
-						dbCheckRun.StartedAt = utils.NilIfZeroTime(dbCheckRun.StartedAt)
-						dbCheckRun.CompletedAt = utils.NilIfZeroTime(dbCheckRun.CompletedAt)
-						updatedAt := dbCheckRun.StartedAt
-						if dbCheckRun.CompletedAt != nil {
-							updatedAt = dbCheckRun.CompletedAt
-						}
-						if apiCollector.GetSince() != nil && !apiCollector.GetSince().Before(*updatedAt) {
-							return messages, helper.ErrFinishCollect
-						}
-						messages = append(messages, errors.Must1(json.Marshal(dbCheckRun)))
-					}
-				}
-			}
-			return
-		},
-		IgnoreQueryErrors: true,
+		Input:             iterator,
+		InputStep:         config.InputStep,
+		GraphqlClient:     data.GraphqlClient,
+		BuildQuery:        buildQueryFunc,
+		GetPageInfo:       getPageInfoFunc, // nil for BATCHING, function for PAGINATING
+		ResponseParser:    createJobResponseParser(config, apiCollector.GetSince(), data.GraphqlClient.Query),
+		IgnoreQueryErrors: false,
 		PageSize:          config.PageSize,
 	})
 	if err != nil {
@@ -384,4 +334,68 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 	}
 
 	return apiCollector.Execute()
+}
+
+// Batch requests only page the first response together. Remaining pages must be
+// fetched per suite because their cursors are independent.
+func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
+	query func(interface{}, map[string]interface{}) ([]graphql.DataError, error),
+) func(any) ([]json.RawMessage, errors.Error) {
+	return func(wrapper any) ([]json.RawMessage, errors.Error) {
+		var nodes []GraphqlQueryCheckSuite
+		if config.Mode == JOB_COLLECTION_MODE_PAGINATING {
+			nodes = []GraphqlQueryCheckSuite{wrapper.(*GraphqlQueryCheckRunWrapperSingle).Node}
+		} else {
+			nodes = wrapper.(*GraphqlQueryCheckRunWrapperBatch).Node
+		}
+		var messages []json.RawMessage
+		for _, first := range nodes {
+			node := first
+			seen := make(map[string]bool)
+			for {
+				for _, checkRun := range node.CheckSuite.CheckRuns.Nodes {
+					checkRun.StartedAt = utils.NilIfZeroTime(checkRun.StartedAt)
+					checkRun.CompletedAt = utils.NilIfZeroTime(checkRun.CompletedAt)
+					updatedAt := checkRun.CompletedAt
+					if updatedAt == nil {
+						updatedAt = checkRun.StartedAt
+					}
+					// GitHub does not order check runs by completion time. An old or skipped
+					// run cannot terminate collection of the remaining jobs or suites.
+					if since != nil && updatedAt != nil && !since.Before(*updatedAt) {
+						continue
+					}
+					raw, err := json.Marshal(&DbCheckRun{RunId: node.CheckSuite.WorkflowRun.DatabaseId, GraphqlQueryCheckRun: &checkRun})
+					if err != nil {
+						return messages, errors.Convert(err)
+					}
+					messages = append(messages, raw)
+				}
+				page := node.CheckSuite.CheckRuns.PageInfo
+				if config.Mode == JOB_COLLECTION_MODE_PAGINATING || !page.HasNextPage {
+					break
+				}
+				if page.EndCursor == "" || seen[page.EndCursor] {
+					return messages, errors.Default.New("GitHub jobs pagination did not advance")
+				}
+				seen[page.EndCursor] = true
+				next := &GraphqlQueryCheckRunWrapperSingle{}
+				cursor := graphql.String(page.EndCursor)
+				dataErrors, err := query(next, map[string]interface{}{
+					"id": graphql.ID(first.Id), "pageSize": graphql.Int(config.PageSize), "skipCursor": &cursor,
+				})
+				if err != nil {
+					return messages, errors.Convert(err)
+				}
+				if len(dataErrors) > 0 {
+					return messages, errors.Default.New(fmt.Sprintf("GitHub jobs pagination failed: %v", dataErrors))
+				}
+				if next.Node.Id != first.Id || next.Node.CheckSuite.WorkflowRun.DatabaseId != first.CheckSuite.WorkflowRun.DatabaseId {
+					return messages, errors.Default.New("GitHub jobs pagination returned a different suite")
+				}
+				node = next.Node
+			}
+		}
+		return messages, nil
+	}
 }
