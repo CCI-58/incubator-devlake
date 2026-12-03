@@ -122,3 +122,18 @@ func TestCancelledNextTickBalancesWaitGroup(t *testing.T) {
 	}
 	require.ErrorIs(t, <-checked, context.Canceled)
 }
+
+func TestGraphqlRateRefreshFailureEndsWaitingQuery(t *testing.T) {
+	c := testGraphqlClient(t, context.Background(), func(http.ResponseWriter, *http.Request) { t.Error("query ran without rate capacity") })
+	c.getRateRemaining = func(context.Context, *graphql.Client, log.Logger) (int, *time.Time, errors.Error) { return 0, nil, nil }
+	done := make(chan error, 1)
+	go func() { _, err := c.Query(&struct{ Name string }{}, nil); done <- err }()
+	expected := errors.Default.New("rate endpoint unavailable")
+	c.failRateRefresh(expected)
+	select {
+	case err := <-done:
+		require.Same(t, expected, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("rate failure left query waiting")
+	}
+}

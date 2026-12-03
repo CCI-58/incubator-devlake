@@ -42,6 +42,7 @@ type GraphqlAsyncClient struct {
 	maxRetry         int
 	waitBeforeRetry  time.Duration
 	rateExhaustCond  *sync.Cond
+	rateError        error
 	rateRemaining    int
 	getRateRemaining func(context.Context, *graphql.Client, log.Logger) (rateRemaining int, resetAt *time.Time, err errors.Error)
 	getRateCost      func(q interface{}) int
@@ -129,12 +130,20 @@ func (apiClient *GraphqlAsyncClient) updateRateRemaining(rateRemaining int, rese
 					return
 				}
 				apiClient.logger.Warn(err, "could not refresh GraphQL rate limit")
-				apiClient.updateRateRemaining(0, nil)
+				apiClient.failRateRefresh(err)
 				return
 			}
 			apiClient.updateRateRemaining(newRateRemaining, newResetAt)
 		}
 	}()
+}
+
+// A failed rate-limit refresh must not leave collection waiting indefinitely.
+func (apiClient *GraphqlAsyncClient) failRateRefresh(err error) {
+	apiClient.rateExhaustCond.L.Lock()
+	defer apiClient.rateExhaustCond.L.Unlock()
+	apiClient.rateError = err
+	apiClient.rateExhaustCond.Broadcast()
 }
 
 // SetGetRateCost to calculate how many rate cost
@@ -153,11 +162,15 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 	defer apiClient.mu.Unlock()
 
 	apiClient.rateExhaustCond.L.Lock()
-	for apiClient.getRateRemaining != nil && apiClient.rateRemaining <= 0 && apiClient.ctx.Err() == nil {
+	for apiClient.getRateRemaining != nil && apiClient.rateRemaining <= 0 && apiClient.ctx.Err() == nil && apiClient.rateError == nil {
 		apiClient.logger.Info(`rate limit remaining exhausted, waiting for next period.`)
 		apiClient.rateExhaustCond.Wait()
 	}
+	rateErr := apiClient.rateError
 	apiClient.rateExhaustCond.L.Unlock()
+	if rateErr != nil {
+		return nil, rateErr
+	}
 
 	var lastErr error
 	for attempt := 0; attempt < apiClient.maxRetry; attempt++ {
