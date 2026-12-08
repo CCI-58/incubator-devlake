@@ -148,6 +148,20 @@ func TestReceiptFailureMysqlPersistence(t *testing.T) {
 	if e != nil || r.Ended {
 		t.Fatal("active writer certified", r, e)
 	}
+	// A failure after the task update must roll back every normalization write.
+	if err = g.Exec("CREATE TRIGGER reject_receipt_normalization BEFORE UPDATE ON _devlake_subtasks FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected write failure'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, e = observeCollectionReceipt(row); e == nil {
+		t.Fatal("write failure was certified")
+	}
+	var unchanged models.Task
+	if err = g.First(&unchanged, 22).Error; err != nil || unchanged.Status != models.TASK_CREATED || unchanged.FinishedAt != nil {
+		t.Fatal("normalization did not roll back", unchanged, err)
+	}
+	if err = g.Exec("DROP TRIGGER reject_receipt_normalization").Error; err != nil {
+		t.Fatal(err)
+	}
 	r, e = observeCollectionReceipt(row)
 	if e != nil || !r.Ended || r.Succeeded {
 		t.Fatal(r, e)

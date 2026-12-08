@@ -40,7 +40,16 @@ history and the original errors stay unchanged. The normalization transaction
 rolls back on errors; the receipt remains unconfirmed. Success checks remain strict.
 
 CI adds pure inconsistent-evidence tests, cancel registration tests and isolated
-MySQL persistence/immutable repeat resolve tests. Existing built-image cancellation,
+MySQL persistence/immutable repeat resolve and injected-write rollback tests. Existing built-image cancellation,
 restart and rerun smoke tests also check the new capability. Real test-environment
 acceptance with CCI and the full concurrency/failure matrix remains a release gate;
 this PR alone does not restore CCI queues or authorize rollout.
+
+Writer join trace: `core/runner/run_task.go` defers each closeable plugin's Close
+before persisting the task terminal status. GitHub REST, GitHub GraphQL and Jira
+Close release their API schedulers; WorkerScheduler.Release waits for all queued
+workers, and GraphqlAsyncClient.Release waits for its workers. BatchSave does
+synchronous database writes and has no background flush goroutine. Thus even an
+ApiCollector input-read error bypassing its final WaitAsync still reaches plugin
+Close before the task/pipeline writer registration is removed. Progress updates
+are drained separately in the service task runner before that removal.
