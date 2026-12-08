@@ -1,0 +1,30 @@
+# Receipt failure termination
+
+Implements specification A of CCI-58/cci#3885. Capability `failureTermination: 1`
+is additive to protocol/receipts 1; CCI must explicitly check this capability.
+The new `cancel_requested` column defaults to false and is additive to the
+existing receipt table. Old images do not supply the new guarantee.
+
+One backend writer per database is required (existing database lock and Recreate
+deployment). Startup resume runs before receipt APIs become ready. Terminal
+pipelines are not resumed; receipt pipeline/task reruns require a new request.
+
+Lock order: receipt admission mutex (when resolving), collection dequeue mutex,
+then database transaction or running-task mutex. Never wait for worker completion
+while holding a database transaction or dequeue mutex. A pipeline registration
+spans every stage, task join, progress drain and final pipeline write. Task cancel
+signals cancellation without removing that registration. Duplicate task start
+must not remove the original registration. Persisted cancellation prevents later
+stages from starting, including after dequeue or restart.
+
+Resolve closes only untouched rows of a failed/cancelled/partial receipt pipeline
+with no pipeline writer. Task count/positions/status and subtask evidence must be
+consistent. Started-but-unfinished work is not repaired automatically. Completed
+history and the original errors stay unchanged. The normalization transaction
+rolls back on errors; the receipt remains unconfirmed. Success checks remain strict.
+
+CI adds pure inconsistent-evidence tests, cancel registration tests and isolated
+MySQL persistence/immutable repeat resolve tests. Existing built-image cancellation,
+restart and rerun smoke tests also check the new capability. Real test-environment
+acceptance with CCI and the full concurrency/failure matrix remains a release gate;
+this PR alone does not restore CCI queues or authorize rollout.

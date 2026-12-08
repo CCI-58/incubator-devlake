@@ -64,6 +64,27 @@ func GetPipelineLogger(pipeline *models.Pipeline) log.Logger {
 
 // runPipeline start a pipeline actually
 func runPipeline(pipelineId uint64) errors.Error {
+	collectionDequeueLock.Lock()
+	if receiptPipelineWriters[pipelineId] {
+		collectionDequeueLock.Unlock()
+		return errors.HttpStatus(409).New("pipeline already executing")
+	}
+	current, readErr := GetDbPipeline(pipelineId)
+	if readErr != nil || current.Status != models.TASK_RUNNING {
+		collectionDequeueLock.Unlock()
+		if readErr != nil {
+			return readErr
+		}
+		return errors.HttpStatus(409).New("pipeline cannot restart")
+	}
+	receiptPipelineWriters[pipelineId] = true
+	collectionDequeueLock.Unlock()
+	defer func() {
+		collectionDequeueLock.Lock()
+		delete(receiptPipelineWriters, pipelineId)
+		collectionDequeueLock.Unlock()
+	}()
+
 	ppl, err := GetPipeline(pipelineId, false)
 	if err != nil {
 		return err
@@ -92,10 +113,20 @@ func runPipeline(pipelineId uint64) errors.Error {
 		dbPipeline.Message = err.Error()
 		dbPipeline.ErrorName = err.Messages().Format()
 	}
+	// A durable cancel also covers the interval between stages / dequeue and run.
+	var receipt collectionReceiptRow
+	receiptErr := db.First(&receipt, dal.Where("pipeline = ?", pipelineId))
+	if receiptErr != nil && !db.IsErrorNotFound(receiptErr) {
+		return receiptErr
+	}
+	isCancelled = isCancelled || receipt.CancelRequested
 	dbPipeline.Status, err = ComputePipelineStatus(dbPipeline, isCancelled)
 	if err != nil {
 		globalPipelineLog.Error(err, "compute pipeline status failed")
 		return err
+	}
+	if receipt.CancelRequested {
+		dbPipeline.Status = models.TASK_CANCELLED
 	}
 	err = db.Update(dbPipeline)
 	if err != nil {

@@ -97,16 +97,20 @@ func init() {
 }
 
 func runTaskStandalone(parentLog log.Logger, taskId uint64) errors.Error {
-	// deferring cleaning up
-	defer func() {
-		_, _ = runningTasks.Remove(taskId)
-	}()
-	// for task cancelling
+	// Registration and receipt termination share the same fence. Cancellation must
+	// leave the registration alive until execution AND progress writes have joined.
 	ctx, cancel := context.WithCancel(context.Background())
-	err := runningTasks.Add(taskId, cancel)
+	defer cancel()
+	collectionDequeueLock.Lock()
+	err := allowReceiptTaskStart(taskId)
+	if err == nil {
+		err = runningTasks.Add(taskId, cancel)
+	}
+	collectionDequeueLock.Unlock()
 	if err != nil {
 		return err
 	}
+	defer func() { _, _ = runningTasks.Remove(taskId) }()
 	// now , create a progress update channel and kick off
 	progress := make(chan plugin.RunningProgress, 100)
 	doneSignal := make(chan struct{})
@@ -131,6 +135,7 @@ func getRunningTaskById(taskId uint64) *RunningTaskData {
 }
 
 func updateTaskProgress(done chan struct{}, taskId uint64, progress chan plugin.RunningProgress) {
+	defer close(done)
 	data := getRunningTaskById(taskId)
 	if data == nil {
 		return
@@ -143,7 +148,6 @@ func updateTaskProgress(done chan struct{}, taskId uint64, progress chan plugin.
 			runner.UpdateProgressDetail(basicRes, taskId, progressDetail, &p)
 			runningTasks.mu.Unlock()
 		} else {
-			done <- struct{}{}
 			break
 		}
 	}
