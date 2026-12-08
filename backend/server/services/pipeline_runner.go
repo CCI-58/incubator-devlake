@@ -117,6 +117,7 @@ func runPipeline(pipelineId uint64) errors.Error {
 	var receipt collectionReceiptRow
 	receiptErr := db.First(&receipt, dal.Where("pipeline = ?", pipelineId))
 	if receiptErr != nil && !db.IsErrorNotFound(receiptErr) {
+		globalPipelineLog.Error(receiptErr, "pipeline %d completed workers but receipt read failed; terminal persistence not confirmed", pipelineId)
 		return receiptErr
 	}
 	isCancelled = isCancelled || receipt.CancelRequested

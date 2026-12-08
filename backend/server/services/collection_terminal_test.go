@@ -19,6 +19,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -181,4 +182,50 @@ func TestReceiptFailureMysqlPersistence(t *testing.T) {
 	if e = allowReceiptTaskStart(22); e == nil {
 		t.Fatal("terminal task restarted")
 	}
+	for _, beforeStartup := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cancel-before-startup-%v", beforeStartup), func(t *testing.T) {
+			now := time.Now()
+			for _, query := range []string{
+				"UPDATE _devlake_pipelines SET status='TASK_RUNNING',finished_at=NULL WHERE id=20",
+				"UPDATE _devlake_tasks SET status='TASK_RUNNING',finished_at=NULL WHERE id=21",
+				"UPDATE _devlake_tasks SET status='TASK_CREATED',finished_at=NULL WHERE id=22",
+				"UPDATE _devlake_subtasks SET began_at=NOW(),finished_at=NULL,is_failed=0,message='',finished_records=5 WHERE id=32",
+				"UPDATE _devlake_cci_collection_receipts SET cancel_requested=true WHERE pipeline=20",
+			} {
+				if err := g.Exec(query).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if beforeStartup {
+				if err := finishCancelledReceiptsAtStartup(); err != nil {
+					t.Fatal(err)
+				}
+				markInterruptedPipelineAs(models.TASK_FAILED) // RESUME_PIPELINES=false is safe too.
+			} else {
+				markInterruptedPipelineAs(models.TASK_RESUME)
+				// Cancellation arrived while waiting to resume; dequeue then tries to start.
+				if err := g.Model(&models.Pipeline{}).Where("id=20").Update("status", models.TASK_RUNNING).Error; err != nil {
+					t.Fatal(err)
+				}
+				receiptPipelineWriters[20] = true
+				e := allowReceiptTaskStart(21)
+				delete(receiptPipelineWriters, 20)
+				if e == nil {
+					t.Fatal("cancelled resume admitted a writer")
+				}
+				if err := g.Model(&models.Pipeline{}).Where("id=20").Updates(map[string]interface{}{"status": models.TASK_CANCELLED, "finished_at": now}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			var interrupted models.Subtask
+			if err := g.First(&interrupted, 32).Error; err != nil || interrupted.BeganAt == nil || interrupted.FinishedAt == nil || !interrupted.IsFailed || interrupted.FinishedRecords != 5 {
+				t.Fatal("interrupted evidence lost", interrupted, err)
+			}
+			result, e := observeCollectionReceipt(row)
+			if e != nil || !result.Ended || result.Succeeded {
+				t.Fatal("cancel/restart remained stuck", result, e)
+			}
+		})
+	}
+
 }

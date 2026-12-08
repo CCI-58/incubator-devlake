@@ -232,6 +232,9 @@ func allowReceiptTaskStart(taskID uint64) errors.Error {
 		return err
 	}
 	if receipt.CancelRequested {
+		if err := finishCancelledInterruptedTasks(task.PipelineId, false); err != nil {
+			return err
+		}
 		return errors.Convert(context.Canceled)
 	}
 	pipeline, err := GetDbPipeline(task.PipelineId)

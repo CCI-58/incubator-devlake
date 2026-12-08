@@ -35,7 +35,7 @@ stages from starting, including after dequeue or restart.
 
 Resolve closes only untouched rows of a failed/cancelled/partial receipt pipeline
 with no pipeline writer. Task count/positions/status and subtask evidence must be
-consistent. Started-but-unfinished work is not repaired automatically. Completed
+consistent. Unexplained started-but-unfinished work is not repaired automatically. Completed
 history and the original errors stay unchanged. The normalization transaction
 rolls back on errors; the receipt remains unconfirmed. Success checks remain strict.
 
@@ -53,3 +53,28 @@ synchronous database writes and has no background flush goroutine. Thus even an
 ApiCollector input-read error bypassing its final WaitAsync still reaches plugin
 Close before the task/pipeline writer registration is removed. Progress updates
 are drained separately in the service task runner before that removal.
+
+## Review follow-up: cancellation across restart
+
+Before startup status conversion and before workers/API readiness, the exclusive
+backend closes interrupted RUNNING/RESUME tasks only for persisted cancelled
+receipts. Unfinished subtasks become failed with finished_at; began_at, record
+counts and pre-existing error messages are preserved. The pipeline is cancelled
+with finished_at, including when RESUME_PIPELINES=false. If cancellation arrives
+after startup while waiting for RESUME, the task-start fence closes unregistered
+RESUME tasks across the pipeline before rejecting execution. Registered workers
+are never closed by this path; their own runner must drain and finish. Other
+started-but-unfinished evidence remains unconfirmed. MySQL tests cover both
+cancellation timings and preservation of partial-work evidence.
+
+A failed receipt read after worker completion now logs the pipeline ID and the
+missing terminal-persistence confirmation. It does not fabricate a successful
+terminal status during a database outage.
+
+2026-12-08 16:34 JST pre-deployment read-only check (test / iod-cci): pipeline4946
+is TASK_FAILED with finished_at and total_tasks=7. Four started tasks are terminal
+with finished_at; the other three are untouched TASK_CREATED. All 19 unfinished
+subtasks have began_at NULL, is_failed=0, message='', spent_seconds=0 and
+finished_records=0. Task row/column positions have no duplicates. These observed
+rows satisfy normalization prerequisites; this is not a resolve/deployment test.
+Repeat the read immediately before deployment and record any changes.
