@@ -153,6 +153,7 @@ def verify_collection_receipts():
     capability = "/cci/collection-requests/capabilities"
     request("GET", capability, 403)
     assert request("GET", capability, 200, control=True)["receipts"]==1
+    assert request("GET", capability, 200, control=True)["failureTermination"]==1
     retired = "44444444-bbbb-cccc-dddd-eeeeeeeeeeee"
     path = "/cci/collection-requests/" + retired
     instance=request("GET",capability,200,control=True)["instance"]

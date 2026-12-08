@@ -40,7 +40,7 @@ func registerCollectionReceipts(router *gin.Engine, control *sourcecontrol.Contr
 			ctx.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		ctx.JSON(http.StatusOK, gin.H{"protocol": 1, "receipts": 1, "instance": instance})
+		ctx.JSON(http.StatusOK, gin.H{"protocol": 1, "receipts": 1, "failureTermination": 1, "instance": instance})
 	})
 	router.POST("/cci/collection-requests/:request/:action", func(ctx *gin.Context) {
 		if control == nil || !control.Authorized(ctx.GetHeader(controlKeyHeader)) {

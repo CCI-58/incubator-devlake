@@ -166,11 +166,11 @@ func GetTask(taskId uint64) (*models.Task, errors.Error) {
 
 // CancelTask FIXME ...
 func CancelTask(taskId uint64) errors.Error {
-	cancel, err := runningTasks.Remove(taskId)
-	if err != nil {
-		return err
+	data := getRunningTaskById(taskId)
+	if data == nil {
+		return errors.NotFound.New(fmt.Sprintf("task with id %d not found", taskId))
 	}
-	cancel()
+	data.Cancel()
 	return nil
 }
 

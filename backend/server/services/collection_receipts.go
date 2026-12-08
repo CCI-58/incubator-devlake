@@ -18,6 +18,7 @@ limitations under the License.
 package services
 
 import (
+	"context"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/models"
@@ -33,9 +34,10 @@ var collectionReceiptLock sync.Mutex
 var receiptIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type collectionReceiptRow struct {
-	Request   string `gorm:"type:varchar(36);primaryKey;comment:Immutable CCI request identity"`
-	Blueprint uint64 `gorm:"not null;comment:Exact protected blueprint"`
-	Pipeline  uint64 `gorm:"not null;comment:Atomically created pipeline or zero for retired request"`
+	CancelRequested bool   `gorm:"not null;default:false"`
+	Request         string `gorm:"type:varchar(36);primaryKey;comment:Immutable CCI request identity"`
+	Blueprint       uint64 `gorm:"not null;comment:Exact protected blueprint"`
+	Pipeline        uint64 `gorm:"not null;comment:Atomically created pipeline or zero for retired request"`
 }
 
 func (collectionReceiptRow) TableName() string { return "_devlake_cci_collection_receipts" }
@@ -136,6 +138,8 @@ func receiptView(row collectionReceiptRow) CollectionReceipt {
 
 // A cancel acknowledgement or a pipeline status alone is not an end certificate.
 func observeCollectionReceipt(row collectionReceiptRow) (CollectionReceipt, errors.Error) {
+	collectionDequeueLock.Lock()
+	defer collectionDequeueLock.Unlock()
 	result := receiptView(row)
 	instance, identityErr := CollectionInstanceID()
 	if identityErr != nil {
@@ -149,6 +153,9 @@ func observeCollectionReceipt(row collectionReceiptRow) (CollectionReceipt, erro
 	if err != nil || pipeline.BlueprintId != row.Blueprint || !pipeline.FullSync {
 		return CollectionReceipt{}, errors.HttpStatus(503).New("collection receipt mismatch")
 	}
+	if receiptPipelineWriters[row.Pipeline] {
+		return result, nil
+	}
 	if pipeline.FinishedAt == nil {
 		return result, nil
 	}
@@ -161,6 +168,11 @@ func observeCollectionReceipt(row collectionReceiptRow) (CollectionReceipt, erro
 	}
 	if !terminalState {
 		return result, nil
+	}
+	if pipeline.Status != models.TASK_COMPLETED {
+		if err := finalizeReceiptFailure(pipeline); err != nil {
+			return result, err
+		}
 	}
 	total, err := db.Count(dal.From(&models.Task{}), dal.Where("pipeline_id = ?", row.Pipeline))
 	if err != nil {
@@ -200,9 +212,47 @@ func observeCollectionReceipt(row collectionReceiptRow) (CollectionReceipt, erro
 // may certify termination only when no task/subtask has ever started.
 var collectionDequeueLock sync.Mutex
 
+// Guarded by collectionDequeueLock; entries live across all stages and progress
+// drains. Single backend writer per DB (Recreate), not a distributed lease.
+var receiptPipelineWriters = make(map[uint64]bool)
+
+// Caller holds collectionDequeueLock. Public task rerun goes through
+// RerunPipeline, which rejects receipt pipelines; this also fences direct starts.
+func allowReceiptTaskStart(taskID uint64) errors.Error {
+	task, err := GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	var receipt collectionReceiptRow
+	err = db.First(&receipt, dal.Where("pipeline = ?", task.PipelineId))
+	if db.IsErrorNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if receipt.CancelRequested {
+		if err := finishCancelledInterruptedTasks(task.PipelineId, false); err != nil {
+			return err
+		}
+		return errors.Convert(context.Canceled)
+	}
+	pipeline, err := GetDbPipeline(task.PipelineId)
+	if err != nil {
+		return err
+	}
+	if !receiptPipelineWriters[task.PipelineId] || pipeline.Status != models.TASK_RUNNING || pipeline.FinishedAt != nil {
+		return errors.HttpStatus(409).New("receipt task cannot restart")
+	}
+	return nil
+}
+
 func CancelReceiptPipeline(id uint64) (err errors.Error) {
 	collectionDequeueLock.Lock()
 	defer collectionDequeueLock.Unlock()
+	if err = db.UpdateColumn(&collectionReceiptRow{}, "cancel_requested", true, dal.Where("pipeline = ?", id)); err != nil {
+		return err
+	}
 	pipeline, err := GetDbPipeline(id)
 	if err != nil {
 		return err

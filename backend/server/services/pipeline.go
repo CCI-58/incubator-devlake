@@ -89,6 +89,8 @@ func pipelineServiceInit() {
 		defaultNotificationService = NewDefaultPipelineNotificationService(notificationEndpoint, notificationSecret)
 	}
 
+	errors.Must(finishCancelledReceiptsAtStartup())
+
 	// standalone mode: reset pipeline status
 	if cfg.GetBool("RESUME_PIPELINES") {
 		markInterruptedPipelineAs(models.TASK_RESUME)
