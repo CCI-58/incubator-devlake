@@ -101,6 +101,7 @@ func TestReceiptFailureMysqlPersistence(t *testing.T) {
 	if dsn == "" {
 		t.Skip("isolated MySQL DSN not configured")
 	}
+	dalgorm.Init("isolated-collection-test-secret")
 	g, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
