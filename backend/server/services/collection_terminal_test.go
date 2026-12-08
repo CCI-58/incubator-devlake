@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/apache/incubator-devlake/core/models"
+	contextimpl "github.com/apache/incubator-devlake/impls/context"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -117,8 +118,11 @@ func TestReceiptFailureMysqlPersistence(t *testing.T) {
 	}
 	old := db
 	db = dalgorm.NewDalgorm(g)
+	oldRes := basicRes
+	basicRes = contextimpl.NewDefaultBasicRes(nil, nil, db)
+	defer func() { basicRes = oldRes }()
 	defer func() { db = old }()
-	for _, m := range []interface{}{&models.Pipeline{}, &models.Task{}, &models.Subtask{}, &collectionReceiptRow{}, &collectionInstance{}} {
+	for _, m := range []interface{}{&models.Pipeline{}, &models.DbPipelineLabel{}, &models.Task{}, &models.Subtask{}, &collectionReceiptRow{}, &collectionInstance{}} {
 		if err = g.Migrator().DropTable(m); err != nil {
 			t.Fatal(err)
 		}
