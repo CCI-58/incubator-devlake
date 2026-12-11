@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/apache/incubator-devlake/core/dal"
@@ -190,6 +191,35 @@ type DbCheckRun struct {
 	*GraphqlQueryCheckRun
 }
 
+// GitHub returns a FORBIDDEN "Resource not accessible by personal access token"
+// (or "by integration") data error for check suites / check runs created by GitHub
+// Apps (dependabot, CodeQL, bot-generated workflows, ...). Those nodes require the
+// App's installation permission and cannot be read by any PAT over GraphQL, so the
+// response returns them as null together with the error. We skip only those nodes so
+// a single inaccessible suite does not fail the whole Collect Job Runs subtask (and,
+// in turn, the entire blueprint pipeline). Only this FORBIDDEN access-denied message
+// is tolerated; every other GraphQL error (and transport/auth/timeout failures) still
+// fails the subtask as before.
+const resourceNotAccessibleMessage = "Resource not accessible"
+
+func isResourceNotAccessibleError(dataError graphql.DataError) bool {
+	return strings.Contains(dataError.Message, resourceNotAccessibleMessage)
+}
+
+// allResourceNotAccessible reports whether dataErrors is non-empty and every entry is
+// a tolerated FORBIDDEN access-denied error.
+func allResourceNotAccessible(dataErrors []graphql.DataError) bool {
+	if len(dataErrors) == 0 {
+		return false
+	}
+	for _, dataError := range dataErrors {
+		if !isResourceNotAccessibleError(dataError) {
+			return false
+		}
+	}
+	return true
+}
+
 var CollectJobsMeta = plugin.SubTaskMeta{
 	Name:             "Collect Job Runs",
 	EntryPoint:       CollectJobs,
@@ -320,14 +350,15 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 	}
 
 	err = apiCollector.InitGraphQLCollector(helper.GraphqlCollectorArgs{
-		Input:             iterator,
-		InputStep:         config.InputStep,
-		GraphqlClient:     data.GraphqlClient,
-		BuildQuery:        buildQueryFunc,
-		GetPageInfo:       getPageInfoFunc, // nil for BATCHING, function for PAGINATING
-		ResponseParser:    createJobResponseParser(config, apiCollector.GetSince(), data.GraphqlClient.Query),
-		IgnoreQueryErrors: false,
-		PageSize:          config.PageSize,
+		Input:              iterator,
+		InputStep:          config.InputStep,
+		GraphqlClient:      data.GraphqlClient,
+		BuildQuery:         buildQueryFunc,
+		GetPageInfo:        getPageInfoFunc, // nil for BATCHING, function for PAGINATING
+		ResponseParser:     createJobResponseParser(config, apiCollector.GetSince(), data.GraphqlClient.Query),
+		IgnoreQueryErrors:  false,
+		TolerateQueryError: isResourceNotAccessibleError,
+		PageSize:           config.PageSize,
 	})
 	if err != nil {
 		return err
@@ -388,6 +419,12 @@ func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
 					return messages, errors.Convert(err)
 				}
 				if len(dataErrors) > 0 {
+					// A FORBIDDEN "Resource not accessible" on a follow-up page means this
+					// suite became unreadable (e.g. a GitHub App check). Stop paginating it
+					// and keep the jobs already collected instead of failing the subtask.
+					if allResourceNotAccessible(dataErrors) {
+						break
+					}
 					return messages, errors.Default.New(fmt.Sprintf("GitHub jobs pagination failed: %v", dataErrors))
 				}
 				if next.Node.Id != first.Id || next.Node.CheckSuite.WorkflowRun.DatabaseId != first.CheckSuite.WorkflowRun.DatabaseId {

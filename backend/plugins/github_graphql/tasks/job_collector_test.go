@@ -23,8 +23,30 @@ import (
 	"time"
 
 	"github.com/apache/incubator-devlake/core/errors"
+	"github.com/merico-dev/graphql"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestIsResourceNotAccessibleError(t *testing.T) {
+	assert.True(t, isResourceNotAccessibleError(graphql.DataError{Message: "Resource not accessible by personal access token"}))
+	assert.True(t, isResourceNotAccessibleError(graphql.DataError{Message: "Resource not accessible by integration"}))
+	assert.False(t, isResourceNotAccessibleError(graphql.DataError{Message: "Could not resolve to a node with the global id of 'x'"}))
+	assert.False(t, isResourceNotAccessibleError(graphql.DataError{Message: "API rate limit exceeded"}))
+	assert.False(t, isResourceNotAccessibleError(graphql.DataError{Message: ""}))
+}
+
+func TestAllResourceNotAccessible(t *testing.T) {
+	assert.False(t, allResourceNotAccessible(nil))
+	assert.False(t, allResourceNotAccessible([]graphql.DataError{}))
+	assert.True(t, allResourceNotAccessible([]graphql.DataError{
+		{Message: "Resource not accessible by personal access token"},
+		{Message: "Resource not accessible by integration"},
+	}))
+	assert.False(t, allResourceNotAccessible([]graphql.DataError{
+		{Message: "Resource not accessible by personal access token"},
+		{Message: "API rate limit exceeded"},
+	}))
+}
 
 type MockLogger struct {
 	debugCalls []string
