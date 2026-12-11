@@ -26,6 +26,7 @@ import (
 
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
+	"github.com/apache/incubator-devlake/core/log"
 	"github.com/apache/incubator-devlake/core/plugin"
 	"github.com/apache/incubator-devlake/core/utils"
 	helper "github.com/apache/incubator-devlake/helpers/pluginhelper/api"
@@ -355,7 +356,7 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 		GraphqlClient:      data.GraphqlClient,
 		BuildQuery:         buildQueryFunc,
 		GetPageInfo:        getPageInfoFunc, // nil for BATCHING, function for PAGINATING
-		ResponseParser:     createJobResponseParser(config, apiCollector.GetSince(), data.GraphqlClient.Query),
+		ResponseParser:     createJobResponseParser(config, apiCollector.GetSince(), data.GraphqlClient.Query, logger),
 		IgnoreQueryErrors:  false,
 		TolerateQueryError: isResourceNotAccessibleError,
 		PageSize:           config.PageSize,
@@ -371,6 +372,7 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 // fetched per suite because their cursors are independent.
 func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
 	query func(interface{}, map[string]interface{}) ([]graphql.DataError, error),
+	logger log.Logger,
 ) func(any) ([]json.RawMessage, errors.Error) {
 	return func(wrapper any) ([]json.RawMessage, errors.Error) {
 		var nodes []GraphqlQueryCheckSuite
@@ -385,6 +387,12 @@ func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
 			seen := make(map[string]bool)
 			for {
 				for _, checkRun := range node.CheckSuite.CheckRuns.Nodes {
+					// A FORBIDDEN/inaccessible check run is decoded as a zero value by the
+					// graphql library. Skip it so no empty (ID=0, NodeID="") job row is
+					// persisted when a suite is only partially readable.
+					if checkRun.Id == "" && checkRun.DatabaseId == 0 {
+						continue
+					}
 					checkRun.StartedAt = utils.NilIfZeroTime(checkRun.StartedAt)
 					checkRun.CompletedAt = utils.NilIfZeroTime(checkRun.CompletedAt)
 					updatedAt := checkRun.CompletedAt
@@ -423,6 +431,9 @@ func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
 					// suite became unreadable (e.g. a GitHub App check). Stop paginating it
 					// and keep the jobs already collected instead of failing the subtask.
 					if allResourceNotAccessible(dataErrors) {
+						if logger != nil {
+							logger.Warn(nil, "tolerating FORBIDDEN on job pagination for suite %s, keeping %d collected jobs: %v", first.Id, len(messages), dataErrors)
+						}
 						break
 					}
 					return messages, errors.Default.New(fmt.Sprintf("GitHub jobs pagination failed: %v", dataErrors))

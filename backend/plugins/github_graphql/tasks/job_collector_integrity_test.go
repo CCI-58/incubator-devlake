@@ -50,7 +50,7 @@ func TestBatchJobsCollectEveryPageAndSuite(t *testing.T) {
 			next.CheckSuite.CheckRuns.Nodes[1].DatabaseId = 22
 			q.(*GraphqlQueryCheckRunWrapperSingle).Node = next
 			return nil, nil
-		})
+		}, nil)
 	messages, err := parser(&GraphqlQueryCheckRunWrapperBatch{Node: []GraphqlQueryCheckSuite{first, jobSuite("suite2", 2, 1)}})
 	require.NoError(t, err)
 	require.Len(t, messages, 23)
@@ -71,7 +71,7 @@ func TestBatchJobsDefaultDoesNotFetchExtraPagesForSmallSuites(t *testing.T) {
 		func(interface{}, map[string]interface{}) ([]graphql.DataError, error) {
 			t.Fatal("unexpected extra request")
 			return nil, nil
-		})
+		}, nil)
 	messages, err := parser(&GraphqlQueryCheckRunWrapperBatch{Node: nodes})
 	require.NoError(t, err)
 	require.Len(t, messages, 20)
@@ -85,7 +85,7 @@ func TestOldOrUndatedJobDoesNotHideLaterJobs(t *testing.T) {
 		node := jobSuite("suite", 1, 3)
 		node.CheckSuite.CheckRuns.Nodes[0].CompletedAt = &old
 		node.CheckSuite.CheckRuns.Nodes[2].CompletedAt = &recent
-		parser := createJobResponseParser(&JobCollectionConfig{Mode: mode}, &since, nil)
+		parser := createJobResponseParser(&JobCollectionConfig{Mode: mode}, &since, nil, nil)
 		var input interface{} = &GraphqlQueryCheckRunWrapperSingle{Node: node}
 		if mode == JOB_COLLECTION_MODE_BATCHING {
 			input = &GraphqlQueryCheckRunWrapperBatch{Node: []GraphqlQueryCheckSuite{node}}
@@ -95,6 +95,53 @@ func TestOldOrUndatedJobDoesNotHideLaterJobs(t *testing.T) {
 		require.Len(t, messages, 2)
 	}
 }
+func TestBatchJobsToleratesForbiddenOnFollowUpPage(t *testing.T) {
+	first := jobSuite("suite1", 1, 20)
+	first.CheckSuite.CheckRuns.PageInfo.HasNextPage = true
+	first.CheckSuite.CheckRuns.PageInfo.EndCursor = "cursor20"
+	calls := 0
+	parser := createJobResponseParser(&JobCollectionConfig{Mode: JOB_COLLECTION_MODE_BATCHING, PageSize: DEFAULT_BATCHING_PAGE_SIZE}, nil,
+		func(q interface{}, vars map[string]interface{}) ([]graphql.DataError, error) {
+			calls++
+			return []graphql.DataError{{Message: "Resource not accessible by personal access token"}}, nil
+		}, nil)
+	messages, err := parser(&GraphqlQueryCheckRunWrapperBatch{Node: []GraphqlQueryCheckSuite{first, jobSuite("suite2", 2, 1)}})
+	// The 20 jobs already collected from suite1's first page are kept despite the
+	// inaccessible follow-up page, and suite2's job is still collected.
+	require.NoError(t, err)
+	require.Len(t, messages, 21)
+	require.Equal(t, 1, calls)
+}
+
+func TestBatchJobsFailsOnNonToleratedFollowUpPageError(t *testing.T) {
+	for _, dataErrors := range [][]graphql.DataError{
+		{{Message: "Something went wrong"}},
+		{{Message: "Resource not accessible by personal access token"}, {Message: "API rate limit exceeded"}},
+	} {
+		de := dataErrors
+		first := jobSuite("suite1", 1, 20)
+		first.CheckSuite.CheckRuns.PageInfo.HasNextPage = true
+		first.CheckSuite.CheckRuns.PageInfo.EndCursor = "cursor20"
+		parser := createJobResponseParser(&JobCollectionConfig{Mode: JOB_COLLECTION_MODE_BATCHING, PageSize: DEFAULT_BATCHING_PAGE_SIZE}, nil,
+			func(q interface{}, vars map[string]interface{}) ([]graphql.DataError, error) {
+				return de, nil
+			}, nil)
+		_, err := parser(&GraphqlQueryCheckRunWrapperBatch{Node: []GraphqlQueryCheckSuite{first}})
+		require.Error(t, err)
+	}
+}
+
+func TestBatchJobsSkipsNullCheckRun(t *testing.T) {
+	node := jobSuite("suite1", 1, 2) // check runs with DatabaseId 1 and 2
+	// A FORBIDDEN/inaccessible individual check run is decoded as a zero value; prepend one.
+	node.CheckSuite.CheckRuns.Nodes = append([]GraphqlQueryCheckRun{{}}, node.CheckSuite.CheckRuns.Nodes...)
+	parser := createJobResponseParser(&JobCollectionConfig{Mode: JOB_COLLECTION_MODE_PAGINATING}, nil, nil, nil)
+	messages, err := parser(&GraphqlQueryCheckRunWrapperSingle{Node: node})
+	require.NoError(t, err)
+	// the zero-value run is skipped; only DatabaseId 1 and 2 are persisted.
+	require.Len(t, messages, 2)
+}
+
 func TestBatchJobsRejectStuckCursorAndPartialGraphqlFailure(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		node := jobSuite("suite", 1, 1)
@@ -109,7 +156,7 @@ func TestBatchJobsRejectStuckCursorAndPartialGraphqlFailure(t *testing.T) {
 				}
 				q.(*GraphqlQueryCheckRunWrapperSingle).Node = node
 				return nil, nil
-			})
+			}, nil)
 		_, err := parser(&GraphqlQueryCheckRunWrapperBatch{Node: []GraphqlQueryCheckSuite{node}})
 		require.Error(t, err)
 		require.Equal(t, 1, calls)
