@@ -81,6 +81,13 @@ type GraphqlCollectorArgs struct {
 	// one of ResponseParser and ResponseParserEvenWhenDataErrors is required to parse response
 	ResponseParser    func(queryWrapper interface{}) ([]json.RawMessage, errors.Error)
 	IgnoreQueryErrors bool
+	// TolerateQueryError, when set, is consulted for each GraphQL data error that would
+	// otherwise fail the subtask. Returning true skips that specific error and keeps
+	// collecting with the partial response that was still returned; any data error it
+	// rejects still fails the subtask as before. It is ignored when IgnoreQueryErrors is
+	// true (which already tolerates every data error). Leave nil to keep the default
+	// behaviour of failing on any data error.
+	TolerateQueryError func(dataError graphql.DataError) bool
 }
 
 // GraphqlCollector help you collect data from Graphql services
@@ -282,10 +289,22 @@ func (collector *GraphqlCollector) fetchAsync(reqData *GraphqlRequestData, handl
 	}
 	if len(dataErrors) > 0 {
 		if !collector.args.IgnoreQueryErrors {
+			var fatalErrors []graphql.DataError
 			for _, dataError := range dataErrors {
-				collector.checkError(errors.Default.Wrap(dataError, `graphql query got error`))
+				if collector.args.TolerateQueryError != nil && collector.args.TolerateQueryError(dataError) {
+					logger.Warn(nil, "tolerating graphql data error and continuing collection: %s", dataError.Message)
+					continue
+				}
+				fatalErrors = append(fatalErrors, dataError)
 			}
-			return
+			if len(fatalErrors) > 0 {
+				for _, dataError := range fatalErrors {
+					collector.checkError(errors.Default.Wrap(dataError, `graphql query got error`))
+				}
+				return
+			}
+			// all data errors were tolerated: fall through and let the ResponseParser
+			// handle whatever partial response was returned (inaccessible nodes are null)
 		}
 		// else: error will deal by ResponseParserWithDataErrors
 	}
