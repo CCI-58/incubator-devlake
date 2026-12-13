@@ -78,7 +78,7 @@ func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish)
 		}
 	}
 	tx := db.Begin()
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	seed := Record{Connection: identity.Connection, RepositoryID: identity.RepositoryID, Run: identity.Run, Attempt: identity.Attempt,
 		Repository: identity.Repository, Suite: identity.Suite, SuiteNode: identity.SuiteNode, ObservedAt: snapshot.ObservedAt.UTC()}
 	if err := tx.CreateIfNotExist(&seed); err != nil {
@@ -88,10 +88,12 @@ func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish)
 	if err := tx.First(&current, dal.Where("connection=? AND repository_id=? AND run=? AND attempt=?", identity.Connection, identity.RepositoryID, identity.Run, identity.Attempt), dal.Lock(true, false)); err != nil {
 		return err
 	}
-	if current.Repository != identity.Repository || current.Suite != identity.Suite || current.SuiteNode != identity.SuiteNode ||
+	if current.Suite != identity.Suite || current.SuiteNode != identity.SuiteNode ||
 		current.Pipeline > pipeline || current.Pipeline == pipeline && current.Task > task || current.ObservedAt.After(snapshot.ObservedAt) {
 		return errors.Default.New("Jobs snapshot ownership or identity changed")
 	}
+	// The numeric repository key is stable across rename/transfer.
+	current.Repository = identity.Repository
 	current.Pipeline, current.Task = pipeline, task
 	current.State, current.ObservedAt = string(snapshot.State), snapshot.ObservedAt.UTC()
 	if snapshot.State == Complete {

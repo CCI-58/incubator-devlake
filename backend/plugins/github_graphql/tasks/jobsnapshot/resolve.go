@@ -111,6 +111,49 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 	if !identity.valid() || fetch == nil || now.IsZero() || err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return empty, fmt.Errorf("invalid GitHub Jobs collection identity")
 	}
+	// GitHub masks private-repository access loss as 404. Resolve the stable
+	// repository ID first; a repository-level failure is never a run-level gap.
+	readRepository := func() (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		status, body, err := fetch(ctx, "repositories/"+strconv.FormatInt(identity.RepositoryID, 10), nil)
+		if err != nil {
+			return "", err
+		}
+		if status != 200 {
+			return "", fmt.Errorf("GitHub repository lookup HTTP %d", status)
+		}
+		var repository struct {
+			ID       int64  `json:"id"`
+			FullName string `json:"full_name"`
+		}
+		if err := json.Unmarshal(body, &repository); err != nil || repository.ID != identity.RepositoryID {
+			return "", fmt.Errorf("GitHub repository identity unconfirmed")
+		}
+		candidate := identity
+		candidate.Repository = repository.FullName
+		if !candidate.valid() {
+			return "", fmt.Errorf("invalid canonical GitHub repository name")
+		}
+		return repository.FullName, nil
+	}
+	canonical, err := readRepository()
+	if err != nil {
+		return empty, err
+	}
+	identity.Repository = canonical
+	empty.Identity = identity
+	confirmAbsence := func() error {
+		current, err := readRepository()
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(current, canonical) {
+			return fmt.Errorf("GitHub repository renamed during collection")
+		}
+		return nil
+	}
 	root := "repos/" + identity.Repository + "/actions/runs/" + strconv.FormatInt(identity.Run, 10) + "/attempts/" + strconv.Itoa(identity.Attempt)
 	verify := func() (bool, error) {
 		if err := ctx.Err(); err != nil {
@@ -121,7 +164,7 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 			return false, err
 		}
 		if status == 404 {
-			return false, nil
+			return false, confirmAbsence()
 		}
 		if status != 200 {
 			return false, fmt.Errorf("GitHub run lookup HTTP %d", status)
@@ -155,6 +198,9 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 			return empty, err
 		}
 		if status == 404 {
+			if err := confirmAbsence(); err != nil {
+				return empty, err
+			}
 			empty.State = SourceUnavailable
 			return empty, nil
 		}
@@ -207,10 +253,10 @@ func checkID(base *url.URL, repo, raw string) (int64, error) {
 		return 0, fmt.Errorf("unexpected Check Run URL")
 	}
 	prefix := strings.TrimRight(base.Path, "/") + "/repos/" + repo + "/check-runs/"
-	if !strings.HasPrefix(u.Path, prefix) {
+	if len(u.Path) < len(prefix) || !strings.EqualFold(u.Path[:len(prefix)], prefix) {
 		return 0, fmt.Errorf("Check Run repository changed")
 	}
-	rawID := strings.TrimPrefix(u.Path, prefix)
+	rawID := u.Path[len(prefix):]
 	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != rawID {
 		return 0, fmt.Errorf("invalid Check Run ID")

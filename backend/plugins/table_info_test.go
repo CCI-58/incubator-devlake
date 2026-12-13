@@ -62,6 +62,9 @@ func Test_GetPluginTablesInfo(t *testing.T) {
 	// Make sure EVERY Go plugin is listed here
 	checker := unithelper.NewTableInfoChecker(unithelper.TableInfoCheckerConfig{
 		ValidatePluginCount: true,
+		// Draft Jobs snapshot storage is not yet migrated or used by the runtime.
+		// Remove this exception when registering its production migration/table.
+		IgnoreTables: []string{"_tool_github_job_snapshots"},
 	})
 	checker.FeedIn("ae/models", ae.AE{}.GetTablesInfo)
 	checker.FeedIn("azuredevops_go/models", azuredevops.Azuredevops{}.GetTablesInfo)

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,7 +65,7 @@ func TestCompleteSnapshotRequiresEveryPageAndStableAttempt(t *testing.T) {
 		}
 		return 200, page(101, []Job{job(101)}), nil
 	}
-	got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+	got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed)
 	if err != nil || got.State != Complete || len(got.Jobs) != 101 || calls != 4 {
 		t.Fatalf("incomplete snapshot %+v %v calls=%d", got, err, calls)
 	}
@@ -90,7 +91,7 @@ func TestMissingOnAnyPageNeverPublishesPartialJobs(t *testing.T) {
 				}
 				return 200, page(2, []Job{job(2)}), nil
 			}
-			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed)
 			if err != nil || got.State != SourceUnavailable || got.Jobs != nil {
 				t.Fatalf("missing source became a snapshot: %+v %v", got, err)
 			}
@@ -102,7 +103,7 @@ func TestUnknownFailuresAreNotAbsence(t *testing.T) {
 	for _, status := range []int{301, 401, 403, 429, 500, 503} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			fetch := func(context.Context, string, url.Values) (int, []byte, error) { return status, nil, nil }
-			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed)
 			if err == nil || got.State != "" || got.Jobs != nil {
 				t.Fatalf("HTTP %d was tolerated", status)
 			}
@@ -111,7 +112,7 @@ func TestUnknownFailuresAreNotAbsence(t *testing.T) {
 	fetch := func(context.Context, string, url.Values) (int, []byte, error) {
 		return 0, nil, errors.New("transport unavailable")
 	}
-	if _, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed); err == nil {
+	if _, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed); err == nil {
 		t.Fatal("transport failure ignored")
 	}
 }
@@ -134,7 +135,7 @@ func TestRejectsWrongRunAttemptRepositoryAndDuplicateCheck(t *testing.T) {
 				}
 				return 200, page(len(jobs), jobs), nil
 			}
-			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed)
 			if err == nil || got.Jobs != nil {
 				t.Fatalf("invalid snapshot accepted: %+v %v", got, err)
 			}
@@ -155,7 +156,7 @@ func TestChangingTotalsEmptyPagesAndMissingFieldsFailClosed(t *testing.T) {
 			}
 			return 200, body, nil
 		}
-		got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+		got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed)
 		if err == nil || got.Jobs != nil {
 			t.Fatalf("invalid page accepted: %+v %v", got, err)
 		}
@@ -173,12 +174,12 @@ func TestSuccessfulEmptyRunAndReappearanceAreDistinctFromAbsence(t *testing.T) {
 		}
 		return 200, page(0, []Job{}), nil
 	}
-	missing, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+	missing, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed)
 	if err != nil || missing.State != SourceUnavailable || missing.Jobs != nil {
 		t.Fatal("missing state lost")
 	}
 	available = true
-	recovered, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed.Add(time.Hour))
+	recovered, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", withRepository(fetch), observed.Add(time.Hour))
 	if err != nil || recovered.State != Complete || recovered.Jobs == nil || len(recovered.Jobs) != 0 {
 		t.Fatalf("reappearance blocked: %+v %v", recovered, err)
 	}
@@ -191,8 +192,88 @@ func TestCancelledCollectionNeverQueriesOrPublishes(t *testing.T) {
 		t.Fatal("query after cancellation")
 		return 0, nil, nil
 	}
-	got, err := ResolveREST(ctx, fixture, "https://api.github.com/", fetch, observed)
+	got, err := ResolveREST(ctx, fixture, "https://api.github.com/", withRepository(fetch), observed)
 	if !errors.Is(err, context.Canceled) || got.Jobs != nil || got.State != "" {
 		t.Fatalf("cancel ignored: %+v %v", got, err)
+	}
+}
+
+// Existing run/page tests assume that the repository itself remains readable.
+func withRepository(fetch Fetch) Fetch {
+	return func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if path == "repositories/100" {
+			return 200, []byte(`{"id":100,"full_name":"owner/repo"}`), nil
+		}
+		return fetch(ctx, path, q)
+	}
+}
+
+func TestRepositoryAccessLossIsNotRunAbsence(t *testing.T) {
+	for _, status := range []int{301, 401, 403, 404, 429, 500} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			fetch := func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+				if path != "repositories/100" {
+					t.Fatal("run queried without repository access")
+				}
+				return status, nil, nil
+			}
+			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+			if err == nil || got.State != "" || got.Jobs != nil {
+				t.Fatalf("repository failure became absence: %+v %v", got, err)
+			}
+		})
+	}
+	for _, body := range []string{`{"id":101,"full_name":"owner/repo"}`, `{"id":100}`, `{"id":100,"full_name":"../repo"}`} {
+		fetch := func(context.Context, string, url.Values) (int, []byte, error) { return 200, []byte(body), nil }
+		if _, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed); err == nil {
+			t.Fatal("invalid repository accepted")
+		}
+	}
+}
+
+func TestRepositoryRenameAndCaseChangeUseVerifiedNumericIdentity(t *testing.T) {
+	for _, canonical := range []string{"owner/renamed", "new-owner/new-repo", "OWNER/REPO"} {
+		t.Run(canonical, func(t *testing.T) {
+			fetch := func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+				if path == "repositories/100" {
+					return 200, []byte(fmt.Sprintf(`{"id":100,"full_name":%q}`, canonical)), nil
+				}
+				root := "repos/" + canonical + "/actions/runs/11/attempts/2"
+				if path == root {
+					return 200, []byte(strings.ReplaceAll(string(runBody()), "owner/repo", canonical)), nil
+				}
+				if path != root+"/jobs" {
+					t.Fatalf("old repository route used: %s", path)
+				}
+				j := job(1)
+				j.CheckRunURL = "https://api.github.com/repos/" + strings.ToLower(canonical) + "/check-runs/1001"
+				return 200, page(1, []Job{j}), nil
+			}
+			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+			if err != nil || got.State != Complete || got.Identity.Repository != canonical {
+				t.Fatalf("rename failed: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestAccessLostAfterInitialRepositoryProbeFailsClosed(t *testing.T) {
+	probes := 0
+	fetch := func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if path == "repositories/100" {
+			probes++
+			if probes == 1 {
+				return 200, []byte(`{"id":100,"full_name":"owner/repo"}`), nil
+			}
+			return 404, nil, nil
+		}
+		if q == nil {
+			return 200, runBody(), nil
+		}
+		return 404, nil, nil
+	}
+	got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+	if err == nil || probes != 2 || got.State != "" || got.Jobs != nil {
+		t.Fatalf("access loss during pagination masked: %+v %v", got, err)
 	}
 }

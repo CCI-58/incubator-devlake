@@ -35,8 +35,6 @@ type publicationFixture struct {
 	Value string
 }
 
-func (publicationFixture) TableName() string { return "_test_job_snapshot_publication" }
-
 func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testing.T) {
 	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
 	if dsn == "" {
@@ -88,6 +86,19 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	// Late completion from an older pipeline may not replace the recovered state.
 	require.NotNil(t, Save(restarted, absent, 11, 21, publish))
 	require.Equal(t, string(Complete), read().State)
+	// Renames retain the numeric key and previous successful payload.
+	renamed := complete
+	renamed.Identity.Repository = "new-owner/RENAMED"
+	renamed.ObservedAt = observed.Add(3 * time.Hour)
+	require.Nil(t, Save(restarted, renamed, 13, 23, publish))
+	require.Equal(t, "new-owner/RENAMED", read().Repository)
+	renamed.State, renamed.Jobs = SourceUnavailable, nil
+	renamed.Identity.Repository = "NEW-OWNER/renamed"
+	renamed.ObservedAt = observed.Add(4 * time.Hour)
+	require.Nil(t, Save(restarted, renamed, 14, 24, nil))
+	require.Equal(t, "NEW-OWNER/renamed", read().Repository)
+	require.Equal(t, original.Jobs, read().Jobs)
+	require.Equal(t, uint64(13), read().CompletePipeline)
 	// No previous snapshot must stay unknown, never a certified empty result.
 	absent.Identity.Run = 12
 	require.Nil(t, Save(db, absent, 13, 23, nil))
