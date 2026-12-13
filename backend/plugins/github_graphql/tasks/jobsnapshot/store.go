@@ -80,7 +80,7 @@ func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish)
 	tx := db.Begin()
 	defer tx.Rollback()
 	seed := Record{Connection: identity.Connection, RepositoryID: identity.RepositoryID, Run: identity.Run, Attempt: identity.Attempt,
-		Repository: identity.Repository, Suite: identity.Suite, SuiteNode: identity.SuiteNode}
+		Repository: identity.Repository, Suite: identity.Suite, SuiteNode: identity.SuiteNode, ObservedAt: snapshot.ObservedAt.UTC()}
 	if err := tx.CreateIfNotExist(&seed); err != nil {
 		return err
 	}
