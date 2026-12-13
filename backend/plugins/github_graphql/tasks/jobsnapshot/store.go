@@ -1,0 +1,110 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package jobsnapshot
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/apache/incubator-devlake/core/dal"
+	"github.com/apache/incubator-devlake/core/errors"
+)
+
+// Record retains one last complete snapshot per run attempt. A later absence
+// changes observation state, not the saved payload or its successful timestamp.
+// It is not itself a metric coverage certificate.
+type Record struct {
+	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
+	Run              int64  `gorm:"primaryKey;autoIncrement:false"`
+	Attempt          int    `gorm:"primaryKey;autoIncrement:false"`
+	Repository       string `gorm:"type:varchar(255)"`
+	Suite            int64
+	SuiteNode        string `gorm:"type:varchar(255)"`
+	Pipeline         uint64
+	Task             uint64
+	State            string `gorm:"type:varchar(40)"`
+	ObservedAt       time.Time
+	CompleteAt       *time.Time
+	CompletePipeline uint64
+	CompleteTask     uint64
+	Jobs             []byte `gorm:"type:longblob"`
+}
+
+func (Record) TableName() string { return "_tool_github_job_snapshots" }
+
+// Publish writes domain/tool rows with the same transaction as the snapshot.
+// It must neither commit the transaction nor publish outside it. It is never
+// called on absence. Unknown legacy data is not promoted to complete evidence.
+type Publish func(dal.Transaction, Snapshot) errors.Error
+
+func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish) errors.Error {
+	identity := snapshot.Identity
+	if db == nil || !identity.valid() || pipeline == 0 || task == 0 || snapshot.ObservedAt.IsZero() ||
+		snapshot.State != Complete && snapshot.State != SourceUnavailable ||
+		snapshot.State == SourceUnavailable && snapshot.Jobs != nil ||
+		snapshot.State == Complete && (snapshot.Jobs == nil || publish == nil) {
+		return errors.BadInput.New("invalid Jobs snapshot publication")
+	}
+	var payload []byte
+	if snapshot.State == Complete {
+		var err error
+		payload, err = json.Marshal(snapshot.Jobs)
+		if err != nil || len(payload) > 16*1024*1024 {
+			return errors.BadInput.New("Jobs snapshot exceeds publication limit")
+		}
+		ids := map[int64]bool{}
+		checks := map[int64]bool{}
+		for _, job := range snapshot.Jobs {
+			if job.ID <= 0 || job.CheckRunID <= 0 || job.RunID != identity.Run || job.RunAttempt != identity.Attempt || ids[job.ID] || checks[job.CheckRunID] {
+				return errors.BadInput.New("invalid Jobs snapshot identity")
+			}
+			ids[job.ID], checks[job.CheckRunID] = true, true
+		}
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	seed := Record{Connection: identity.Connection, RepositoryID: identity.RepositoryID, Run: identity.Run, Attempt: identity.Attempt,
+		Repository: identity.Repository, Suite: identity.Suite, SuiteNode: identity.SuiteNode}
+	if err := tx.CreateIfNotExist(&seed); err != nil {
+		return err
+	}
+	var current Record
+	if err := tx.First(&current, dal.Where("connection=? AND repository_id=? AND run=? AND attempt=?", identity.Connection, identity.RepositoryID, identity.Run, identity.Attempt), dal.Lock(true, false)); err != nil {
+		return err
+	}
+	if current.Repository != identity.Repository || current.Suite != identity.Suite || current.SuiteNode != identity.SuiteNode ||
+		current.Pipeline > pipeline || current.Pipeline == pipeline && current.Task > task || current.ObservedAt.After(snapshot.ObservedAt) {
+		return errors.Default.New("Jobs snapshot ownership or identity changed")
+	}
+	current.Pipeline, current.Task = pipeline, task
+	current.State, current.ObservedAt = string(snapshot.State), snapshot.ObservedAt.UTC()
+	if snapshot.State == Complete {
+		if err := publish(tx, snapshot); err != nil {
+			return err
+		}
+		current.Jobs = payload
+		stamp := snapshot.ObservedAt.UTC()
+		current.CompleteAt = &stamp
+		current.CompletePipeline, current.CompleteTask = pipeline, task
+	}
+	if err := tx.UpdateAllColumn(&current); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

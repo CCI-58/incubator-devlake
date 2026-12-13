@@ -71,7 +71,7 @@ type Job struct {
 	HTMLURL     string          `json:"html_url"`
 	Steps       json.RawMessage `json:"steps"`
 	// CheckRunID is the GraphQL databaseId. REST job.id is a different namespace.
-	CheckRunID int64 `json:"-"`
+	CheckRunID int64 `json:"check_run_id"`
 }
 
 type run struct {
@@ -88,7 +88,7 @@ type run struct {
 func (i Identity) valid() bool {
 	parts := strings.Split(i.Repository, "/")
 	return i.Connection > 0 && i.RepositoryID > 0 && i.Run > 0 && i.Attempt > 0 && i.Suite > 0 &&
-		i.SuiteNode != "" && len(parts) == 2 && safeName(parts[0]) && safeName(parts[1])
+		i.SuiteNode != "" && len(i.SuiteNode) <= 255 && len(i.Repository) <= 255 && len(parts) == 2 && safeName(parts[0]) && safeName(parts[1])
 }
 func safeName(s string) bool {
 	if s == "" || s == "." || s == ".." {
