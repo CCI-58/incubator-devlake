@@ -18,6 +18,7 @@ limitations under the License.
 package jobsnapshot
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -29,6 +30,9 @@ import (
 // changes observation state, not the saved payload or its successful timestamp.
 // It is not itself a metric coverage certificate.
 type Record struct {
+	GapSchedule      `gorm:"embedded"`
+	Generation       uint64
+	RunBody          []byte `gorm:"type:longblob"`
 	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
 	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
 	Run              int64  `gorm:"primaryKey;autoIncrement:false"`
@@ -53,12 +57,14 @@ func (Record) TableName() string { return "_tool_github_job_snapshots" }
 // called on absence. Unknown legacy data is not promoted to complete evidence.
 type Publish func(dal.Transaction, Snapshot) errors.Error
 
-func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish) errors.Error {
+// save is also exercised directly by the storage regression tests. Runtime
+// publication must use SaveOwned to validate the existing collection receipt.
+func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish, guard func(dal.Transaction) errors.Error, ctx context.Context) errors.Error {
 	identity := snapshot.Identity
 	if db == nil || !identity.valid() || pipeline == 0 || task == 0 || snapshot.ObservedAt.IsZero() ||
 		snapshot.State != Complete && snapshot.State != SourceUnavailable ||
 		snapshot.State == SourceUnavailable && snapshot.Jobs != nil ||
-		snapshot.State == Complete && (snapshot.Jobs == nil || publish == nil) {
+		snapshot.State == Complete && (snapshot.Jobs == nil || publish == nil) || len(snapshot.Run) > 16*1024*1024 {
 		return errors.BadInput.New("invalid Jobs snapshot publication")
 	}
 	var payload []byte
@@ -79,6 +85,11 @@ func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish)
 	}
 	tx := db.Begin()
 	defer func() { _ = tx.Rollback() }()
+	if guard != nil {
+		if err := guard(tx); err != nil {
+			return err
+		}
+	}
 	seed := Record{Connection: identity.Connection, RepositoryID: identity.RepositoryID, Run: identity.Run, Attempt: identity.Attempt,
 		Repository: identity.Repository, Suite: identity.Suite, SuiteNode: identity.SuiteNode, ObservedAt: snapshot.ObservedAt.UTC()}
 	if err := tx.CreateIfNotExist(&seed); err != nil {
@@ -96,17 +107,30 @@ func Save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish)
 	current.Repository = identity.Repository
 	current.Pipeline, current.Task = pipeline, task
 	current.State, current.ObservedAt = string(snapshot.State), snapshot.ObservedAt.UTC()
+	current.Generation = snapshot.generation
+	if snapshot.principal != "" && snapshot.State == SourceUnavailable {
+		next, err := current.GapSchedule.ObserveUnavailable(snapshot.principal, snapshot.request, snapshot.ObservedAt)
+		if err != nil {
+			return errors.Convert(err)
+		}
+		current.GapSchedule = next
+	}
 	if snapshot.State == Complete {
 		if err := publish(tx, snapshot); err != nil {
 			return err
 		}
 		current.Jobs = payload
+		current.RunBody = append([]byte(nil), snapshot.Run...)
+		current.GapSchedule = GapSchedule{}
 		stamp := snapshot.ObservedAt.UTC()
 		current.CompleteAt = &stamp
 		current.CompletePipeline, current.CompleteTask = pipeline, task
 	}
 	if err := tx.UpdateAllColumn(&current); err != nil {
 		return err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return errors.Convert(ctx.Err())
 	}
 	return tx.Commit()
 }

@@ -55,6 +55,9 @@ type Snapshot struct {
 	ObservedAt time.Time
 	Jobs       []Job
 	Run        json.RawMessage
+	principal  string
+	request    string
+	generation uint64
 }
 
 // Fetch uses the same credential and endpoint as the owning collection task.

@@ -31,7 +31,7 @@ import (
 	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
 )
 
-// PublishRunFamily must run inside Save's transaction after ownership is verified.
+// PublishRunFamily must run inside SaveOwned's transaction after ownership is verified.
 // It uses the same converters/IDs as the existing GitHub collector. All candidate
 // rows are validated before the first delete, and an empty set is accepted only
 // with an explicitly complete snapshot. Other repositories and shared commits are
@@ -71,7 +71,7 @@ func PublishRunFamily(tx dal.Transaction, snapshot Snapshot, data *githubTasks.G
 		// and domain ID. Reusing REST job.id here would duplicate historic tasks.
 		row := &models.GithubJob{ConnectionId: run.ConnectionId, RepoId: run.RepoId, ID: int(job.CheckRunID), RunID: run.ID,
 			HTMLURL: job.HTMLURL, Name: job.Name, Status: strings.ToUpper(job.Status), Conclusion: strings.ToUpper(job.Conclusion),
-			StartedAt: job.StartedAt, CompletedAt: job.CompletedAt, Steps: job.Steps, CheckRunURL: job.CheckRunURL,
+			StartedAt: job.StartedAt, CompletedAt: job.CompletedAt, Steps: []byte(job.Steps), CheckRunURL: job.CheckRunURL,
 			Type:        data.RegexEnricher.ReturnNameIfMatched(devops.DEPLOYMENT, job.Name),
 			Environment: data.RegexEnricher.ReturnNameIfOmittedOrMatched(devops.PRODUCTION, job.Name)}
 		row.RawDataOrigin = origin

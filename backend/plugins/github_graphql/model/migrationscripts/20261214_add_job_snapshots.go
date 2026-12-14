@@ -33,7 +33,7 @@ func (*addJobSnapshots) Name() string {
 	return "add non-destructive GitHub job snapshots and reprobe budget"
 }
 func (*addJobSnapshots) Up(res context.BasicRes) errors.Error {
-	for _, table := range []interface{}{&jobSnapshot20261214{}, &jobProbeBudget20261214{}, &jobProbeUsage20261214{}} {
+	for _, table := range []interface{}{&jobSnapshot20261214{}, &jobScopeFence20261214{}, &jobProbeBudget20261214{}, &jobProbeUsage20261214{}} {
 		if err := res.GetDal().AutoMigrate(table); err != nil {
 			return err
 		}
@@ -43,6 +43,15 @@ func (*addJobSnapshots) Up(res context.BasicRes) errors.Error {
 
 // Frozen migration schema; future runtime model changes need a new migration.
 type jobSnapshot20261214 struct {
+	Principal        string `gorm:"type:varchar(64)"`
+	FirstUnavailable *time.Time
+	LastUnavailable  *time.Time
+	UnavailableCount int
+	LastRequest      string `gorm:"type:varchar(64)"`
+	NextProbe        *time.Time
+	Persistent       bool
+	Generation       uint64
+	RunBody          []byte `gorm:"type:longblob"`
 	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
 	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
 	Run              int64  `gorm:"primaryKey;autoIncrement:false"`
@@ -80,3 +89,17 @@ type jobProbeUsage20261214 struct {
 }
 
 func (jobProbeUsage20261214) TableName() string { return "_tool_github_reprobe_request_usage" }
+
+type jobScopeFence20261214 struct {
+	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
+	Instance     string `gorm:"type:varchar(36)"`
+	Request      string `gorm:"type:varchar(36)"`
+	Pipeline     uint64
+	Task         uint64
+	OptionsHash  string `gorm:"type:varchar(64)"`
+	Principal    string `gorm:"type:varchar(64)"`
+	Generation   uint64
+}
+
+func (jobScopeFence20261214) TableName() string { return "_tool_github_snapshot_scopes" }

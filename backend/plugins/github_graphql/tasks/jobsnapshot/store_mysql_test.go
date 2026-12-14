@@ -57,11 +57,11 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	publish := func(tx dal.Transaction, s Snapshot) errors.Error {
 		return tx.CreateOrUpdate(&publicationFixture{ID: 1, Value: s.ObservedAt.Format(time.RFC3339)})
 	}
-	require.Nil(t, Save(db, complete, 10, 20, publish))
+	require.Nil(t, saveStorageFixture(db, complete, 10, 20, publish))
 	read := func() Record { var r Record; require.Nil(t, db.First(&r)); return r }
 	original := read()
 	absent := Snapshot{Identity: fixture, State: SourceUnavailable, ObservedAt: observed.Add(time.Hour)}
-	require.Nil(t, Save(db, absent, 11, 21, func(dal.Transaction, Snapshot) errors.Error { t.Fatal("absence invoked publisher"); return nil }))
+	require.Nil(t, saveStorageFixture(db, absent, 11, 21, func(dal.Transaction, Snapshot) errors.Error { t.Fatal("absence invoked publisher"); return nil }))
 	missing := read()
 	require.Equal(t, string(SourceUnavailable), missing.State)
 	require.Equal(t, original.Jobs, missing.Jobs)
@@ -70,7 +70,7 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	// Simulate a fresh process by creating a new DAL wrapper; the saved value is durable.
 	restarted := dalgorm.NewDalgorm(database)
 	complete.ObservedAt = observed.Add(2 * time.Hour)
-	require.NotNil(t, Save(restarted, complete, 12, 22, func(tx dal.Transaction, s Snapshot) errors.Error {
+	require.NotNil(t, saveStorageFixture(restarted, complete, 12, 22, func(tx dal.Transaction, s Snapshot) errors.Error {
 		if err := publish(tx, s); err != nil {
 			return err
 		}
@@ -80,28 +80,28 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	var published publicationFixture
 	require.Nil(t, db.First(&published))
 	require.Equal(t, observed.Format(time.RFC3339), published.Value)
-	require.Nil(t, Save(restarted, complete, 12, 22, publish))
+	require.Nil(t, saveStorageFixture(restarted, complete, 12, 22, publish))
 	require.Equal(t, string(Complete), read().State)
 	require.Equal(t, uint64(12), read().CompletePipeline)
 	// Late completion from an older pipeline may not replace the recovered state.
-	require.NotNil(t, Save(restarted, absent, 11, 21, publish))
+	require.NotNil(t, saveStorageFixture(restarted, absent, 11, 21, publish))
 	require.Equal(t, string(Complete), read().State)
 	// Renames retain the numeric key and previous successful payload.
 	renamed := complete
 	renamed.Identity.Repository = "new-owner/RENAMED"
 	renamed.ObservedAt = observed.Add(3 * time.Hour)
-	require.Nil(t, Save(restarted, renamed, 13, 23, publish))
+	require.Nil(t, saveStorageFixture(restarted, renamed, 13, 23, publish))
 	require.Equal(t, "new-owner/RENAMED", read().Repository)
 	renamed.State, renamed.Jobs = SourceUnavailable, nil
 	renamed.Identity.Repository = "NEW-OWNER/renamed"
 	renamed.ObservedAt = observed.Add(4 * time.Hour)
-	require.Nil(t, Save(restarted, renamed, 14, 24, nil))
+	require.Nil(t, saveStorageFixture(restarted, renamed, 14, 24, nil))
 	require.Equal(t, "NEW-OWNER/renamed", read().Repository)
 	require.Equal(t, original.Jobs, read().Jobs)
 	require.Equal(t, uint64(13), read().CompletePipeline)
 	// No previous snapshot must stay unknown, never a certified empty result.
 	absent.Identity.Run = 12
-	require.Nil(t, Save(db, absent, 13, 23, nil))
+	require.Nil(t, saveStorageFixture(db, absent, 13, 23, nil))
 	var neverComplete Record
 	require.Nil(t, db.First(&neverComplete, dal.Where("run=?", 12)))
 	require.Nil(t, neverComplete.CompleteAt)
@@ -160,4 +160,8 @@ func TestReprobeBudgetMysqlSharedAcrossRestartsAndRequests(t *testing.T) {
 	ok, e = ReserveProbe(restarted, 52, "request-a", 5000)
 	require.Nil(t, e)
 	require.False(t, ok, "hour rollover must not reset collection limit")
+}
+
+func saveStorageFixture(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish) errors.Error {
+	return save(db, snapshot, pipeline, task, publish, nil, nil)
 }

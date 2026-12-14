@@ -66,7 +66,7 @@ func TestRunFamilyMysqlAtomicReplacementAndMissingRetention(t *testing.T) {
 	first.Status, first.Conclusion = "completed", "success"
 	complete := Snapshot{Identity: fixture, State: Complete, ObservedAt: observed, Jobs: []Job{first}, Run: runBody}
 	publish := func(tx dal.Transaction, s Snapshot) errors.Error { return PublishRunFamily(tx, s, data, origin) }
-	require.Nil(t, Save(db, complete, 10, 20, publish))
+	require.Nil(t, saveStorageFixture(db, complete, 10, 20, publish))
 	var tasks []devops.CICDTask
 	require.Nil(t, db.All(&tasks))
 	require.Len(t, tasks, 1)
@@ -89,28 +89,28 @@ func TestRunFamilyMysqlAtomicReplacementAndMissingRetention(t *testing.T) {
 	}
 	checkFamily(1001)
 	absent := Snapshot{Identity: fixture, State: SourceUnavailable, ObservedAt: observed.Add(time.Hour)}
-	require.Nil(t, Save(db, absent, 11, 21, publish))
+	require.Nil(t, saveStorageFixture(db, absent, 11, 21, publish))
 	checkFamily(1001)
 	replacement := complete
 	replacement.ObservedAt = observed.Add(2 * time.Hour)
 	replacement.Jobs = append([]Job{}, complete.Jobs...)
 	replacement.Jobs[0].ID, replacement.Jobs[0].CheckRunID = 2, 1002
 	replacement.Jobs[0].CheckRunURL = "https://api.github.com/repos/owner/repo/check-runs/1002"
-	require.NotNil(t, Save(db, replacement, 12, 22, func(tx dal.Transaction, s Snapshot) errors.Error {
+	require.NotNil(t, saveStorageFixture(db, replacement, 12, 22, func(tx dal.Transaction, s Snapshot) errors.Error {
 		if e := publish(tx, s); e != nil {
 			return e
 		}
 		return errors.Default.New("interrupt before family commit")
 	}))
 	checkFamily(1001)
-	require.Nil(t, Save(db, replacement, 12, 22, publish))
+	require.Nil(t, saveStorageFixture(db, replacement, 12, 22, publish))
 	checkFamily(1002)
 	require.Nil(t, db.All(&tasks))
 	require.Len(t, tasks, 1, "old job must disappear only after a complete replacement")
 	require.Equal(t, "github:GithubJob:52:11:1002", tasks[0].Id)
 	replacement.Jobs = []Job{}
 	replacement.ObservedAt = observed.Add(3 * time.Hour)
-	require.Nil(t, Save(db, replacement, 13, 23, publish))
+	require.Nil(t, saveStorageFixture(db, replacement, 13, 23, publish))
 	count, err := db.Count(dal.From(&devops.CICDTask{}))
 	require.Nil(t, err)
 	require.Zero(t, count)
