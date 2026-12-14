@@ -297,4 +297,23 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed)
 
+	// Reset only this isolated fixture's frozen row to exercise the first
+	// incomplete seal, in addition to the immutable-rewrite rejection above.
+	require.NoError(t, db.Delete(&jobsnapshot.TaskObservation{}, dal.Where("task=?", 20)))
+	var knownEvents []core.CollectionObservation
+	finalErr := collectionjournal.Run(familySubContext{}, 10, 20, incomplete.Finalize, func(row *core.CollectionObservation) coreerrors.Error {
+		knownEvents = append(knownEvents, *row)
+		return nil
+	})
+	require.NotNil(t, finalErr)
+	require.NotNil(t, finalErr.As(coreerrors.SourceIncomplete))
+	require.Len(t, knownEvents, 3)
+	require.Equal(t, "SUBTASK_FAILED", knownEvents[1].Event)
+	require.Equal(t, "SUBTASK_SOURCE_INCOMPLETE", knownEvents[2].Event)
+	require.Equal(t, knownEvents[1].AttemptID, knownEvents[2].AttemptID)
+	var incompleteObservation jobsnapshot.TaskObservation
+	require.NoError(t, db.First(&incompleteObservation))
+	require.Contains(t, incompleteObservation.Payload, `"unconfirmed":1`)
+	require.NotEqual(t, frozen.Hash, incompleteObservation.Hash)
+
 }
