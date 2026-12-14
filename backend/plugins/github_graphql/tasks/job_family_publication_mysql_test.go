@@ -222,6 +222,14 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.Equal(t, original.CompleteAt, after.CompleteAt)
 	require.Equal(t, original.Generation, after.Generation, "an absence observation is not a new complete publication")
 	require.Greater(t, publication.Lease.Generation, original.Generation, "ownership revision still fences late writers")
+	missingRevision := publication.Lease.Generation
+	repeatedMissing, repeatedMissingErr := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(90*time.Minute))
+	require.NoError(t, repeatedMissingErr)
+	require.Len(t, repeatedMissing.Unavailable, 1)
+	require.Equal(t, missingRevision, publication.Lease.Generation)
+	var missingReplay jobsnapshot.Record
+	require.Nil(t, db.First(&missingReplay))
+	require.Equal(t, after, missingReplay, "same request cannot create another absence observation during resume")
 	generation := publication.Lease.Generation
 	calls := restCalls.Load()
 	publication.RESTLimit = 0

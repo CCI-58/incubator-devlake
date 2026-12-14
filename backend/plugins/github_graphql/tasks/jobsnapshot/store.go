@@ -110,6 +110,13 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 		}
 		return errors.Default.New("GitHub family changed after publication by the same task")
 	}
+	// Re-observing the same missing family during a task resume must not
+	// advance the scope revision or invalidate its frozen final observation.
+	// A new request still records an independent probe and updates the schedule.
+	if snapshot.State == SourceUnavailable && snapshot.principal != "" && current.State == string(SourceUnavailable) &&
+		current.Pipeline == pipeline && current.Task == task && current.Principal == snapshot.principal && current.LastRequest == snapshot.request {
+		return alreadyPublished
+	}
 	// The numeric repository key is stable across rename/transfer.
 	current.Repository = identity.Repository
 	current.Pipeline, current.Task = pipeline, task
