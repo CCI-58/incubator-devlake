@@ -18,6 +18,8 @@ limitations under the License.
 package jobsnapshot
 
 import (
+	"encoding/json"
+
 	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
@@ -44,6 +46,9 @@ func AcquireTaskScope(ctx plugin.SubTaskContext, db dal.Dal, connection uint64, 
 	if task.PipelineId != identity.Pipeline || task.Plugin != identity.Plugin {
 		return Lease{}, errors.Default.New("GitHub family task identity changed")
 	}
+	if err := validateFamilyTask(task); err != nil {
+		return Lease{}, err
+	}
 	optionsHash, err := OptionsHash(task.Options)
 	if err != nil {
 		return Lease{}, errors.Convert(err)
@@ -62,4 +67,24 @@ func AcquireTaskScope(ctx plugin.SubTaskContext, db dal.Dal, connection uint64, 
 	// AcquireScope rechecks all rows under the existing source-control/receipt
 	// locks, including cancellation, settings and the prepared principal.
 	return AcquireScope(ctx.GetContext(), db, Lease{Instance: instance.Instance, Request: receipts[0].Request, Pipeline: identity.Pipeline, Task: identity.Task, Connection: connection, RepositoryID: repository, OptionsHash: optionsHash, Principal: preparedPrincipal})
+}
+
+func validateFamilyTask(task core.Task) errors.Error {
+	raw, err := json.Marshal(task.Options)
+	var options struct {
+		Version int `json:"cciJobSnapshotVersion"`
+	}
+	if err != nil || json.Unmarshal(raw, &options) != nil || options.Version != 1 {
+		return errors.BadInput.New("GitHub family collection requires snapshot version 1")
+	}
+	selected := map[string]bool{}
+	for _, key := range task.Subtasks {
+		selected[key] = true
+	}
+	for _, key := range []string{"collectRuns", "extractRuns", "collectJobs", "extractJobs", "convertRuns", "convertJobs", "finalizeGithubRunFamilies"} {
+		if !selected[key] {
+			return errors.BadInput.New("GitHub family collection requires all publication stages and finalization")
+		}
+	}
+	return nil
 }

@@ -142,4 +142,20 @@ func TestRunFamilyMysqlAtomicReplacementAndMissingRetention(t *testing.T) {
 	count, err = db.Count(dal.From(&devops.CICDPipeline{}))
 	require.Nil(t, err)
 	require.EqualValues(t, 1, count, "complete empty Jobs still has its parent")
+	// A complete current snapshot can describe unfinished workflows. Preserve the
+	// legacy IN_PROGRESS status; do not call that source disappearance or success.
+	run.Status, run.Conclusion = "in_progress", ""
+	runningBody, marshalErr := json.Marshal(run)
+	require.NoError(t, marshalErr)
+	running := complete
+	running.Run = runningBody
+	running.Jobs = append([]Job{}, complete.Jobs...)
+	running.Jobs[0].Status, running.Jobs[0].Conclusion = "in_progress", ""
+	running.Jobs[0].CompletedAt = nil
+	running.ObservedAt = observed.Add(100 * time.Hour)
+	require.Nil(t, saveStorageFixture(db, running, 1000, 2000, publish))
+	var runningPipeline devops.CICDPipeline
+	require.Nil(t, db.First(&runningPipeline))
+	require.Equal(t, devops.STATUS_IN_PROGRESS, runningPipeline.Status)
+
 }

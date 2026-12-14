@@ -271,3 +271,28 @@ func TestBatchJobsFamiliesBoundParentPayloadBeforeQuery(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "batch exceeds storage limit")
 }
+
+func TestBatchJobsFamiliesRunningWorkflowIsNotMissing(t *testing.T) {
+	for _, status := range []string{"in_progress", "queued", "waiting", "pending", "requested"} {
+		t.Run(status, func(t *testing.T) {
+			input, node := familyFixture(t, 1, 1)
+			input.Run = []byte(strings.Replace(string(input.Run), `"status":"completed"`, `"status":"`+status+`"`, 1))
+			node.CheckSuite.CheckRuns.Nodes[0].Status = "IN_PROGRESS"
+			node.CheckSuite.CheckRuns.Nodes[0].Conclusion = ""
+			result, err := ReadJobFamilies(context.Background(), []FamilyInput{input}, 20, familyTime, func(q interface{}, _ map[string]interface{}) ([]helper.GraphqlDataError, error) {
+				switch query := q.(type) {
+				case *familyBatch:
+					query.Node = []familySuite{node}
+				case *familyHeaderBatch:
+					query.Node = familyHeaders([]familySuite{node})
+				}
+				return nil, nil
+			})
+			require.NoError(t, err)
+			require.Len(t, result, 1)
+			require.False(t, result[0].NeedsREST)
+			require.Equal(t, jobsnapshot.Complete, result[0].Snapshot.State)
+			require.Equal(t, "IN_PROGRESS", result[0].Snapshot.Jobs[0].Status)
+		})
+	}
+}

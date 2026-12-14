@@ -72,16 +72,7 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 	// Creating the fetch does not send HTTP; normal GraphQL batches use no
 	// per-run REST lookup. Every fallback request reserves against the same
 	// durable receipt request and connection, including resumed-page probes.
-	fetch, err := jobsnapshot.NewBudgetedFetch(p.RESTEndpoint, p.RESTClient, p.RESTTimeout, func(ctx context.Context) (bool, error) {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		ok, err := jobsnapshot.ReserveProbe(p.DB, p.Lease.Connection, p.Lease.Request, p.RESTLimit)
-		if err != nil {
-			return false, err
-		}
-		return ok, nil
-	})
+	fetch, err := p.fallbackFetch()
 	if err != nil {
 		return outcome, err
 	}
@@ -100,14 +91,53 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 		}
 		outcome.Complete++
 	}
+	err = p.resolveFallback(ctx, families, observed, fetch, &outcome)
+	return outcome, err
+}
+
+// PublishMissing reconciles a known run absent from the complete list. Its
+// previously observed identity is only a lookup key, never a new complete proof.
+func (p *FamilyPublication) PublishMissing(ctx context.Context, id jobsnapshot.Identity, observed time.Time) (FamilyBatchOutcome, error) {
+	var outcome FamilyBatchOutcome
+	if id.Connection != p.Lease.Connection || id.RepositoryID != p.Lease.RepositoryID {
+		return outcome, fmt.Errorf("GitHub missing run crosses scope")
+	}
+	fetch, err := p.fallbackFetch()
+	if err != nil {
+		return outcome, err
+	}
+	families := []FamilyResult{{NeedsREST: true, Snapshot: jobsnapshot.Snapshot{Identity: id}}}
+	err = p.resolveFallback(ctx, families, observed, fetch, &outcome)
+	return outcome, err
+}
+
+func (p *FamilyPublication) fallbackFetch() (jobsnapshot.Fetch, error) {
+	return jobsnapshot.NewBudgetedFetch(p.RESTEndpoint, p.RESTClient, p.RESTTimeout, func(ctx context.Context) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		return jobsnapshot.ReserveProbe(p.DB, p.Lease.Connection, p.Lease.Request, p.RESTLimit)
+	})
+}
+
+func (p *FamilyPublication) resolveFallback(ctx context.Context, families []FamilyResult, observed time.Time, fetch jobsnapshot.Fetch, outcome *FamilyBatchOutcome) error {
 	for _, family := range families {
 		if !family.NeedsREST {
 			continue
 		}
 		id := family.Snapshot.Identity
+		var prior jobsnapshot.Record
+		readErr := p.DB.First(&prior, dal.Where("connection=? AND repository_id=? AND run=? AND attempt=?", id.Connection, id.RepositoryID, id.Run, id.Attempt))
+		if readErr != nil && !p.DB.IsErrorNotFound(readErr) {
+			return readErr
+		}
+		if readErr == nil && prior.State == string(jobsnapshot.SourceUnavailable) && prior.Principal == p.Lease.Principal && !prior.GapSchedule.Due(observed) {
+			outcome.Deferred = append(outcome.Deferred, id)
+			continue
+		}
 		progress, loadErr := jobsnapshot.LoadRESTProgress(ctx, p.DB, p.Lease, id)
 		if loadErr != nil {
-			return outcome, loadErr
+			return loadErr
 		}
 		snapshot, err := jobsnapshot.ResolveRESTResumable(ctx, id, p.RESTEndpoint, fetch, observed, &progress, func(next jobsnapshot.RESTProgress) error {
 			if err := jobsnapshot.SaveRESTProgress(ctx, p.DB, p.Lease, next); err != nil {
@@ -125,15 +155,15 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 			// never fall back to an unguarded delete.
 			cleanupErr := jobsnapshot.DiscardRESTProgress(ctx, p.DB, p.Lease, id)
 			if cleanupErr != nil {
-				return outcome, fmt.Errorf("GitHub REST failed and candidate cleanup is unconfirmed: %w", err)
+				return fmt.Errorf("GitHub REST failed and candidate cleanup is unconfirmed: %w", err)
 			}
-			return outcome, err
+			return err
 		}
 		if err := p.publish(ctx, snapshot); err != nil {
-			return outcome, err
+			return err
 		}
 		if err := jobsnapshot.DiscardRESTProgress(ctx, p.DB, p.Lease, snapshot.Identity); err != nil {
-			return outcome, err
+			return err
 		}
 		if snapshot.State == jobsnapshot.Complete {
 			outcome.Complete++
@@ -141,7 +171,7 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 			outcome.Unavailable = append(outcome.Unavailable, snapshot.Identity)
 		}
 	}
-	return outcome, nil
+	return nil
 }
 
 func (p *FamilyPublication) publish(ctx context.Context, snapshot jobsnapshot.Snapshot) error {

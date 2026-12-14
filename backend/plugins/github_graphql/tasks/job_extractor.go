@@ -41,6 +41,13 @@ var ExtractJobsMeta = plugin.SubTaskMeta{
 }
 
 func ExtractJobs(taskCtx plugin.SubTaskContext) errors.Error {
+	collector, enabled, prepareErr := familyCollector(taskCtx)
+	if prepareErr != nil {
+		return prepareErr
+	}
+	if enabled {
+		return collector.CollectJobs(taskCtx)
+	}
 	data := taskCtx.GetData().(*githubTasks.GithubTaskData)
 	extractor, err := api.NewApiExtractor(api.ApiExtractorArgs{
 		RawDataSubTaskArgs: api.RawDataSubTaskArgs{

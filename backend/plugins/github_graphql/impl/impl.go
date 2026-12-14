@@ -102,8 +102,8 @@ func (p GithubGraphql) SubTaskMetas() []plugin.SubTaskMeta {
 		tasks.ExtractPrsMeta,
 
 		// collect workflow run & job
-		githubTasks.CollectRunsMeta,
-		githubTasks.ExtractRunsMeta,
+		tasks.CollectRunsMeta,
+		tasks.ExtractRunsMeta,
 		tasks.CollectJobsMeta,
 		tasks.ExtractJobsMeta,
 
@@ -120,8 +120,8 @@ func (p GithubGraphql) SubTaskMetas() []plugin.SubTaskMeta {
 		tasks.ExtractAccountsMeta,
 
 		// convert to domain layer
-		githubTasks.ConvertRunsMeta,
-		githubTasks.ConvertJobsMeta,
+		tasks.ConvertRunsMeta,
+		tasks.ConvertJobsMeta,
 		githubTasks.EnrichPullRequestIssuesMeta,
 		githubTasks.ConvertRepoMeta,
 		githubTasks.ConvertIssuesMeta,
@@ -148,6 +148,7 @@ func (p GithubGraphql) SubTaskMetas() []plugin.SubTaskMeta {
 		tasks.CollectReleaseMeta,
 		tasks.ExtractReleasesMeta,
 		githubTasks.ConvertReleasesMeta,
+		tasks.FinalizeGithubRunFamiliesMeta,
 	}
 }
 
@@ -273,6 +274,15 @@ func (p GithubGraphql) PrepareTaskData(taskCtx plugin.TaskContext, options map[s
 		RegexEnricher: regexEnricher,
 	}
 
+	if op.CCIJobSnapshotVersion != 0 {
+		collector, prepareErr := tasks.NewRunFamilyCollector(taskCtx, taskData, connection, httpClient)
+		if prepareErr != nil {
+			apiClient.Release()
+			graphqlClient.Release()
+			return nil, prepareErr
+		}
+		taskData.RunFamilies = collector
+	}
 	return taskData, nil
 }
 
@@ -289,6 +299,9 @@ func (p GithubGraphql) Close(taskCtx plugin.TaskContext) errors.Error {
 	data, ok := taskCtx.GetData().(*githubTasks.GithubTaskData)
 	if !ok {
 		return errors.Default.New(fmt.Sprintf("GetData failed when try to close %+v", taskCtx))
+	}
+	if data.RunFamilies != nil {
+		data.RunFamilies.Close()
 	}
 	data.ApiClient.Release()
 	data.GraphqlClient.Release()

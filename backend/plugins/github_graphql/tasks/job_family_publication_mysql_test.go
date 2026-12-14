@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/apache/incubator-devlake/core/collectionjournal"
+	"github.com/apache/incubator-devlake/core/config"
 	"github.com/apache/incubator-devlake/core/dal"
 	coreerrors "github.com/apache/incubator-devlake/core/errors"
 	core "github.com/apache/incubator-devlake/core/models"
@@ -42,12 +43,15 @@ import (
 	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
 	"github.com/apache/incubator-devlake/plugins/github_graphql/tasks/jobsnapshot"
 	"github.com/merico-dev/graphql"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
 type familyTestContext struct{ plugin.TaskContext }
+
+func (familyTestContext) GetConfigReader() config.ConfigReader { return viper.New() }
 
 func (familyTestContext) GetContext() context.Context { return context.Background() }
 func (familyTestContext) GetConfig(key string) string {
@@ -90,7 +94,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
-	tables := []interface{}{&jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	tables := []interface{}{&jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, sql := range []string{
@@ -119,17 +123,18 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	repo := models.GithubRepo{GithubId: 100, FullName: "owner/repo"}
 	repo.ConnectionId = 1
 	require.Nil(t, db.Create(&repo))
-	options := map[string]interface{}{"connectionId": 1, "githubId": 100, "pipelineId": 999, "taskId": 999}
+	options := map[string]interface{}{"cciJobSnapshotVersion": 1, "connectionId": 1, "githubId": 100, "pipelineId": 999, "taskId": 999}
 	hash, err := jobsnapshot.OptionsHash(options)
 	require.NoError(t, err)
 	require.Nil(t, db.Create(&core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}))
-	require.Nil(t, db.Create(&core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options}))
+	require.Nil(t, db.Create(&core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options, Subtasks: []string{"collectRuns", "extractRuns", "collectJobs", "extractJobs", "convertRuns", "convertJobs", "finalizeGithubRunFamilies"}}))
 	lease := jobsnapshot.Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 1, RepositoryID: 100, OptionsHash: hash}
 
 	input, _ := familyFixture(t, 1, 1)
 	var missing atomic.Bool
 	var restCalls atomic.Int32
 	endpoint := ""
+	fullRun := `{"id":1,"run_attempt":2,"check_suite_id":1001,"check_suite_node_id":"suite-1","status":"completed","conclusion":"success","created_at":"2026-12-14T00:00:00Z","updated_at":"2026-12-14T00:00:00Z","run_started_at":"2026-12-14T00:00:00Z","head_sha":"commit-a","repository":{"id":100,"full_name":"owner/repo"}}`
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/graphql" {
@@ -140,14 +145,20 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 		switch r.URL.Path {
 		case "/repositories/100":
 			_, _ = w.Write([]byte(`{"id":100,"full_name":"owner/repo"}`))
+		case "/rate_limit":
+			_, _ = w.Write([]byte(`{"resources":{"core":{"limit":5000}}}`))
 		case "/repos/owner/repo/actions/runs":
-			_, _ = w.Write([]byte(`{"total_count":1,"workflow_runs":[]}`))
+			if r.URL.Query().Get("per_page") == "30" {
+				_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, fullRun)
+			} else {
+				_, _ = w.Write([]byte(`{"total_count":1,"workflow_runs":[]}`))
+			}
 		case "/repos/owner/repo/actions/runs/1/attempts/2":
 			if missing.Load() {
 				w.WriteHeader(404)
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":1,"run_attempt":2,"check_suite_id":1001,"check_suite_node_id":"suite-1","status":"completed","conclusion":"success","created_at":"2026-12-14T00:00:00Z","updated_at":"2026-12-14T00:00:00Z","run_started_at":"2026-12-14T00:00:00Z","head_sha":"commit-a","repository":{"id":100,"full_name":"owner/repo"}}`))
+			_, _ = w.Write([]byte(fullRun))
 		case "/repos/owner/repo/actions/runs/1/attempts/2/jobs":
 			payload, _ := json.Marshal(map[string]interface{}{"total_count": 1, "jobs": []map[string]interface{}{{"id": 7, "run_id": 1, "run_attempt": 2, "check_run_url": "https://" + r.Host + "/repos/owner/repo/check-runs/101", "name": "deploy", "status": "completed", "conclusion": "success", "started_at": familyTime, "completed_at": familyTime, "steps": []interface{}{}}}})
 			_, _ = w.Write(payload)
@@ -223,4 +234,49 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	count, countErr := db.Count(dal.From(&devops.CICDTask{}))
 	require.Nil(t, countErr)
 	require.EqualValues(t, 1, count)
+	// A not-yet-due confirmed gap uses no REST budget and is still incomplete.
+	nextProbe := familyTime.Add(7 * 24 * time.Hour)
+	require.Nil(t, db.UpdateColumns(&jobsnapshot.Record{}, []dal.DalSet{{ColumnName: "next_probe", Value: nextProbe}}, dal.Where("connection=?", 1)))
+	beforeDeferred := restCalls.Load()
+	deferred, deferredErr := publication.PublishMissing(context.Background(), input.Identity, familyTime.Add(3*time.Hour))
+	require.NoError(t, deferredErr)
+	require.Len(t, deferred.Deferred, 1)
+	require.Equal(t, beforeDeferred, restCalls.Load())
+
+	// Exercise the actual stage driver against the isolated DB and authenticated
+	// test HTTP path, including restart from the same sealed durable workset.
+	missing.Store(false)
+	require.Nil(t, db.Delete(&jobsnapshot.Record{}, dal.Where("connection=?", 1)))
+	normal, normalErr := jobsnapshot.NewBudgetedFetch(endpoint, httpClient, time.Second, func(context.Context) (bool, error) { return true, nil })
+	require.NoError(t, normalErr)
+	makeDriver := func() *runFamilyCollector {
+		return &runFamilyCollector{publication: *publication, normal: normal, principal: lease.Principal}
+	}
+	driver := makeDriver()
+	runStage := func(entry plugin.SubTaskEntryPoint) coreerrors.Error {
+		return collectionjournal.Run(familySubContext{}, 10, 20, entry, func(*core.CollectionObservation) coreerrors.Error { return nil })
+	}
+	require.Nil(t, runStage(driver.CollectRuns))
+	require.True(t, driver.work.Sealed)
+	require.EqualValues(t, 1, driver.work.Count)
+	require.Nil(t, runStage(driver.CollectJobs))
+	require.Nil(t, runStage(driver.Finalize))
+	require.True(t, driver.jobsDone)
+	var retained jobsnapshot.Record
+	require.Nil(t, db.First(&retained))
+	restarted := makeDriver()
+	require.Nil(t, runStage(restarted.Finalize))
+	var replayed jobsnapshot.Record
+	require.Nil(t, db.First(&replayed))
+	require.Equal(t, retained, replayed, "restart cannot advance a completed family's generation or observation")
+	// An unlisted ID lacking an observed attempt must withhold success, while
+	// keeping the healthy family's rows. No fabricated API identity is used.
+	require.Nil(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))
+	incomplete := makeDriver()
+	require.Nil(t, runStage(incomplete.CollectJobs))
+	require.NotNil(t, runStage(incomplete.Finalize))
+	require.EqualValues(t, 1, incomplete.incomplete)
+	require.Nil(t, db.First(&replayed))
+	require.Equal(t, retained, replayed)
+
 }

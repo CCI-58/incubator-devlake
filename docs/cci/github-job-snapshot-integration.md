@@ -17,7 +17,7 @@ limitations under the License.
 
 # GitHub Jobs snapshotの組込み条件
 
-CCI #3975 / DevLake #17。部品の実装条件であり、以下の有効化・画面・起動制御はまだ実装完了していない。
+CCI #3975 / DevLake #17。起動受付・collectorの組込みを実装中。以下の有効化条件をすべて満たすまではDraftを維持する。
 
 ## 期間と保持
 
@@ -33,7 +33,7 @@ CCI #3975 / DevLake #17。部品の実装条件であり、以下の有効化・
 
 新しい公開経路の所有証拠はCCI receiptに限定する。DevLake cron・UI・通常APIから起動したpipelineを、pipeline/task IDだけでこの所有証拠へ昇格させない。`AcquireScope` はreceiptなしを、scope変更・公開前に拒否する。MySQL回帰でこの順序を検証する。
 
-ただし、既存collectorを無条件に新経路へ置き換えてはならない。現在は新部品をcollectorから呼んでおらず、receiptなしの既存収集は従来経路のまま動く。
+ただし、既存collectorを無条件に新経路へ置き換えてはならない。`CCI_GITHUB_JOB_SNAPSHOT_ENABLED`（既定false）と明示的な`cciJobSnapshotVersion: 1`、全6段階と`finalizeGithubRunFamilies`、receiptを満たした場合だけ新collectorへ接続する。未切替scopeの既存収集は従来経路のまま動く。
 
 組込み時は次を同時に満たす。
 
@@ -44,3 +44,14 @@ CCI #3975 / DevLake #17。部品の実装条件であり、以下の有効化・
 5. 未切替scopeのnative cron/UI実行、切替済みscopeのreceipt起動、receiptなし起動の事前拒否、共有scope、次回定期実行を通しで試験する。これらと利用者向け表示が未実装の間は、Draft解除・有効化をしない。
 
 この方針は「receiptなしの所有権を新たに設計せず、移行対象の起動をCCI経由へ統一する」という選択である。DevLake単体利用全体を停止するものではない。部品の拒否テストの成功を、上記起動制御の実装完了とは扱わない。
+
+## 実装済みの経路と未完了条件
+
+- 受付・タスク開始・再実行で切替scopeへの旧writerを拒否する。新起動時に既存writerを照合し、receiptと同じトランザクションでscopeを予約する。予約失敗はロールバックし、起動後の失敗は旧経路へ戻さない。
+- 通常一覧を固定期間のworksetへ格納し、通常GraphQLバッチからRun/Jobs/tool/domainを家族単位で公開する。通常REST一覧と補完RESTはGraphQLと同一の認証transportを使う。旧Run/Jobsのraw抽出・全体削除・変換を新経路だけで迂回する。
+- 実行中Workflowも全ページの整合性を確認できれば、既存converterのIN_PROGRESS等を保持する。Completeは現在取得の完全性であり、Workflowの成功・終了を意味しない。まだsuiteのない未完了Workflowは未確認のまま保持する。
+- 未掲載の既知Runは実際に観測済みのattempt/suiteでREST照合する。識別情報不足は推測で補わず未確認とする。再照会時刻前・REST予算切れは未完了のまま、正常値を維持する。
+- 既知の取得不能・未確認では他エンティティの処理を継続し、最終subtaskで失敗にする。未知のAPIエラー等はその場で失敗する。runnerの一般的な失敗継続やreceiptSucceededの意味は変えない。
+- 再開は同じ固定worksetを読み直し、同じ正常familyの再公開で成功日時・世代を進めない。最終判定時も永続所有権を照合する。
+
+未完了: connectionをまたぐ公平な再照会の駆動、古い候補・履歴の保持上限、識別情報不足の旧Runの回復、不変な収集証拠とCCIの依存別判定、利用者向け理由表示・再確認UI、下流DORAの期間参照、対応SHAと配備・実機受入。CIの部品・driver回帰成功だけでこれらの有効化条件を満たしたとは扱わない。

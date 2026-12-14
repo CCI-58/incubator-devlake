@@ -21,7 +21,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/apache/incubator-devlake/core/utils"
@@ -144,7 +143,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 		id := input.Identity
 		if jobsnapshot.ValidateJobs(id, []jobsnapshot.Job{}) != nil || json.Unmarshal(input.Run, p) != nil ||
 			p.ID != id.Run || p.Attempt != id.Attempt || p.Suite != id.Suite || p.SuiteNode != id.SuiteNode ||
-			p.Repository.ID != id.RepositoryID || !strings.EqualFold(p.Status, "completed") || p.UpdatedAt.IsZero() || seenSuites[id.SuiteNode] {
+			p.Repository.ID != id.RepositoryID || !jobsnapshot.ValidRunStatus(p.Status) || p.UpdatedAt.IsZero() || seenSuites[id.SuiteNode] {
 			return nil, fmt.Errorf("invalid GitHub run candidate")
 		}
 		seenSuites[id.SuiteNode] = true

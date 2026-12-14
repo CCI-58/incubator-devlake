@@ -43,7 +43,7 @@ func PublishRunFamily(tx dal.Transaction, snapshot Snapshot, data *githubTasks.G
 		return errors.BadInput.New("invalid GitHub run family publication")
 	}
 	var run models.GithubRun
-	if json.Unmarshal(snapshot.Run, &run) != nil || int64(run.ID) != snapshot.Identity.Run || run.RunAttempt != snapshot.Identity.Attempt || run.CheckSuiteID != snapshot.Identity.Suite || run.CheckSuiteNodeID != snapshot.Identity.SuiteNode || run.GithubCreatedAt == nil || run.GithubUpdatedAt == nil || !strings.EqualFold(run.Status, "completed") {
+	if json.Unmarshal(snapshot.Run, &run) != nil || int64(run.ID) != snapshot.Identity.Run || run.RunAttempt != snapshot.Identity.Attempt || run.CheckSuiteID != snapshot.Identity.Suite || run.CheckSuiteNodeID != snapshot.Identity.SuiteNode || run.GithubCreatedAt == nil || run.GithubUpdatedAt == nil || !ValidRunStatus(run.Status) {
 		return errors.BadInput.New("incomplete GitHub run body")
 	}
 	run.ConnectionId = data.Options.ConnectionId
@@ -102,4 +102,16 @@ func PublishRunFamily(tx dal.Transaction, snapshot Snapshot, data *githubTasks.G
 		}
 	}
 	return nil
+}
+
+// Complete describes enumeration at the observation time, not workflow success.
+// Waiting/running workflows must keep their normal converter status instead of
+// disappearing from the domain tables or indefinitely blocking all metrics.
+func ValidRunStatus(status string) bool {
+	switch strings.ToLower(status) {
+	case "completed", "in_progress", "queued", "waiting", "pending", "requested":
+		return true
+	default:
+		return false
+	}
 }
