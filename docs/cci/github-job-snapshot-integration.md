@@ -54,4 +54,6 @@ CCI #3975 / DevLake #17。起動受付・collectorの組込みを実装中。以
 - 既知の取得不能・未確認では他エンティティの処理を継続し、最終subtaskで失敗にする。未知のAPIエラー等はその場で失敗する。runnerの一般的な失敗継続やreceiptSucceededの意味は変えない。
 - 再開は同じ固定worksetを読み直し、同じ正常familyの再公開で成功日時・世代を進めない。最終判定時も永続所有権を照合する。
 
+最終subtaskでは`TaskObservation`へinstance/request/pipeline/task・設定hash・固定期間・一覧digest・scope世代・未確認件数を一度だけ保存する。同じ結果の再開は成功日時を変えず、異なる結果への上書きを拒否する。これはcollectorの観測であり、まだwriter停止・journalによる実subtask成功・CCI設定版照合まで含む指標利用証拠ではない。`PlannedSubtasks`を実行成功リストとして扱ってはならない。
+
 未完了: connectionをまたぐ公平な再照会の駆動、古い候補・履歴の保持上限、識別情報不足の旧Runの回復、不変な収集証拠とCCIの依存別判定、利用者向け理由表示・再確認UI、下流DORAの期間参照、対応SHAと配備・実機受入。CIの部品・driver回帰成功だけでこれらの有効化条件を満たしたとは扱わない。

@@ -94,7 +94,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
-	tables := []interface{}{&jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	tables := []interface{}{&jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, sql := range []string{
@@ -261,11 +261,18 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.EqualValues(t, 1, driver.work.Count)
 	require.Nil(t, runStage(driver.CollectJobs))
 	require.Nil(t, runStage(driver.Finalize))
+	var frozen jobsnapshot.TaskObservation
+	require.Nil(t, db.First(&frozen))
+	require.NotEmpty(t, frozen.Hash)
+	require.NotContains(t, frozen.Payload, "family-test-principal")
 	require.True(t, driver.jobsDone)
 	var retained jobsnapshot.Record
 	require.Nil(t, db.First(&retained))
 	restarted := makeDriver()
 	require.Nil(t, runStage(restarted.Finalize))
+	var frozenReplay jobsnapshot.TaskObservation
+	require.Nil(t, db.First(&frozenReplay))
+	require.Equal(t, frozen, frozenReplay)
 	var replayed jobsnapshot.Record
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed, "restart cannot advance a completed family's generation or observation")
@@ -276,6 +283,8 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.Nil(t, runStage(incomplete.CollectJobs))
 	require.NotNil(t, runStage(incomplete.Finalize))
 	require.EqualValues(t, 1, incomplete.incomplete)
+	require.Nil(t, db.First(&frozenReplay))
+	require.Equal(t, frozen, frozenReplay, "even a different incomplete outcome cannot rewrite prior evidence")
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed)
 

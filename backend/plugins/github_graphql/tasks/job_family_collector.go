@@ -238,8 +238,9 @@ func (c *runFamilyCollector) Finalize(ctx plugin.SubTaskContext) errors.Error {
 	if err := c.CollectJobs(ctx); err != nil {
 		return err
 	}
-	// Recheck the durable owner even when all stages completed in this process.
-	if _, err := jobsnapshot.ReadRunWorkset(ctx.GetContext(), c.publication.DB, c.publication.Lease, 0, 1); err != nil {
+	// Freeze the outcome before returning success or known incompleteness. This
+	// also rechecks ownership; terminal/writer proof remains the server's job.
+	if err := jobsnapshot.FreezeTaskObservation(ctx, c.publication.DB, c.publication.Lease, c.incomplete); err != nil {
 		return err
 	}
 	if c.incomplete != 0 {
