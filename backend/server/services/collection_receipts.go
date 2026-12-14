@@ -226,10 +226,14 @@ func allowReceiptTaskStart(taskID uint64) errors.Error {
 	var receipt collectionReceiptRow
 	err = db.First(&receipt, dal.Where("pipeline = ?", task.PipelineId))
 	if db.IsErrorNotFound(err) {
-		return nil
+		_, admissionErr := checkGithubSnapshotPlan(db, models.PipelinePlan{{&models.PipelineTask{Plugin: task.Plugin, Subtasks: task.Subtasks, Options: task.Options}}}, false, githubSnapshotEnabled())
+		return admissionErr
 	}
 	if err != nil {
 		return err
+	}
+	if _, admissionErr := checkGithubSnapshotPlan(db, models.PipelinePlan{{&models.PipelineTask{Plugin: task.Plugin, Subtasks: task.Subtasks, Options: task.Options}}}, true, githubSnapshotEnabled()); admissionErr != nil {
+		return admissionErr
 	}
 	if receipt.CancelRequested {
 		if err := finishCancelledInterruptedTasks(task.PipelineId, false); err != nil {
