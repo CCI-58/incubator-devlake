@@ -57,3 +57,11 @@ CCI #3975 / DevLake #17。起動受付・collectorの組込みを実装中。以
 最終subtaskでは`TaskObservation`へinstance/request/pipeline/task・設定hash・固定期間・一覧digest・scope世代・未確認件数を一度だけ保存する。同じ結果の再開は成功日時を変えず、異なる結果への上書きを拒否する。これはcollectorの観測であり、まだwriter停止・journalによる実subtask成功・CCI設定版照合まで含む指標利用証拠ではない。`PlannedSubtasks`を実行成功リストとして扱ってはならない。
 
 未完了: connectionをまたぐ公平な再照会の駆動、古い候補・履歴の保持上限、識別情報不足の旧Runの回復、不変な収集証拠とCCIの依存別判定、利用者向け理由表示・再確認UI、下流DORAの期間参照、対応SHAと配備・実機受入。CIの部品・driver回帰成功だけでこれらの有効化条件を満たしたとは扱わない。
+
+## 終端観測の読取契約（実装中）
+
+`GET /cci/collection-requests/:request/github-observations?instance=<uuid>&afterTask=<id>` は既存API認証と`X-CCI-Control-Key`、ready条件を必要とする。既存receiptのwriter停止・終端を確認し、取消要求を拒否する。1ページ最大25task・payload合計1MiB、個別payload最大64KiB。`nextTask=0`は最終ページであり、空ページは収集の完全性を表さない。
+
+`payload`は保存したJSONそのものを**文字列**で返す。受信側はUTF-8のSHA-256を`hash`と照合してからJSONとして解釈する。言語間のJSON再シリアライズでhashが変わるため、パース後のオブジェクトからhashを再計算しない。task/options/固定期間/receiptの対応も確認して返す。`generationCurrent`は読取時点の一致であり、計算開始時・公開時の再照合を代替しない。
+
+既知欠損の最終subtaskは通常の`SUBTASK_FAILED`に加えて、同じattemptの`SUBTASK_SOURCE_INCOMPLETE`を記録する。失敗は維持し、文字列一致だけで既知欠損と判定しない。両方の記録が必要であり、未知エラー・取消・記録失敗・未実行の下流処理を許可へ変えない。このAPIのみでは指標利用を許可せず、対応capabilityの宣言・CCIでの実journal/依存/版の照合は引き続き実装中。
