@@ -55,10 +55,10 @@ type GithubFamilyObservationPage struct {
 // evidence that every task succeeded: the caller must match the actual plan,
 // subtask journal (including typed incomplete events), and metric dependencies.
 func ReadGithubFamilyObservations(instance, request string, after uint64) (GithubFamilyObservationPage, errors.Error) {
-	return readGithubFamilyObservations(instance, request, after, 25)
+	return readGithubObservationPage(instance, request, after, 25)
 }
 
-func readGithubFamilyObservations(instance, request string, after uint64, limit int) (GithubFamilyObservationPage, errors.Error) {
+func readGithubObservationPage(instance, request string, after uint64, limit int) (GithubFamilyObservationPage, errors.Error) {
 	var empty GithubFamilyObservationPage
 	if limit < 1 || limit > 25 {
 		return empty, errors.BadInput.New("invalid observation page size")
