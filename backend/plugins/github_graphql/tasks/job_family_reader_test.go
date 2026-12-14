@@ -52,6 +52,18 @@ func familyFixture(t *testing.T, run int64, count int) (FamilyInput, familySuite
 	return FamilyInput{Identity: id, Run: body}, node
 }
 
+func familyHeaders(nodes []familySuite) []familyHeader {
+	out := make([]familyHeader, len(nodes))
+	for i, node := range nodes {
+		out[i].Id, out[i].Typename = node.Id, node.Typename
+		out[i].CheckSuite.DatabaseId = node.CheckSuite.DatabaseId
+		out[i].CheckSuite.Repository = node.CheckSuite.Repository
+		out[i].CheckSuite.WorkflowRun = node.CheckSuite.WorkflowRun
+		out[i].CheckSuite.CheckRuns.TotalCount = node.CheckSuite.CheckRuns.TotalCount
+	}
+	return out
+}
+
 func familyError(kind, alias string) []helper.GraphqlDataError {
 	path, _ := json.Marshal(alias)
 	return []helper.GraphqlDataError{{Type: kind, Path: []json.RawMessage{path}}}
@@ -69,7 +81,13 @@ func TestBatchJobsFamiliesNormalAndEmptyRemainBatched(t *testing.T) {
 	results, err := ReadJobFamilies(context.Background(), inputs, 20, familyTime, func(q interface{}, vars map[string]interface{}) ([]helper.GraphqlDataError, error) {
 		calls++
 		require.Len(t, vars["node"], 10)
-		q.(*familyBatch).Node = nodes
+		switch query := q.(type) {
+		case *familyBatch:
+			query.Node = nodes
+		case *familyHeaderBatch:
+			query.Node = familyHeaders(nodes)
+			require.Len(t, vars, 1, "do not declare unused pagination variables")
+		}
 		return nil, nil
 	})
 	require.NoError(t, err)
@@ -101,6 +119,9 @@ func TestBatchJobsFamiliesLateTargetErrorDiscardsOnlyItsCandidate(t *testing.T) 
 		switch query := q.(type) {
 		case *familyBatch:
 			query.Node = []familySuite{node, other}
+			return nil, nil
+		case *familyHeaderBatch:
+			query.Node = familyHeaders([]familySuite{node, other})
 			return nil, nil
 		case *familySingle:
 			require.Equal(t, graphql.ID(input.Identity.SuiteNode), vars["id"])
@@ -149,7 +170,12 @@ func TestBatchJobsFamiliesRejectUnknownErrorsRerunCountAndNull(t *testing.T) {
 				if scenario == "cancel" {
 					cancel()
 				}
-				q.(*familyBatch).Node = []familySuite{node}
+				switch query := q.(type) {
+				case *familyBatch:
+					query.Node = []familySuite{node}
+				case *familyHeaderBatch:
+					query.Node = familyHeaders([]familySuite{node})
+				}
 				return nil, nil
 			})
 			require.Error(t, err)
@@ -172,6 +198,9 @@ func TestBatchJobsFamiliesSuccessfulPaginationAndVerificationGap(t *testing.T) {
 			case *familyBatch:
 				batches++
 				query.Node = []familySuite{first}
+			case *familyHeaderBatch:
+				batches++
+				query.Node = familyHeaders([]familySuite{first})
 				if gap && batches == 2 {
 					return familyError("FORBIDDEN", "node__0"), nil
 				}
@@ -202,6 +231,12 @@ func TestBatchJobsFamilyQueryUsesRealGraphqlBatchAliases(t *testing.T) {
 		for _, field := range []string{"node__0:", "node__1:", "... on CheckSuite", "runAttempt", "filterBy: {checkType: LATEST}"} {
 			require.True(t, strings.Contains(request.Query, field), "missing %s in %s", field, request.Query)
 		}
+		if strings.Contains(request.Query, "checkRuns(first: 1,") {
+			require.NotContains(t, request.Query, "nodes")
+			require.NotContains(t, request.Query, "steps")
+			require.NotContains(t, request.Query, "$pageSize")
+			require.NotContains(t, request.Query, "$skipCursor")
+		}
 		_, _ = w.Write([]byte(`{"data":{"node__0":{"id":"a","__typename":"CheckSuite"},"node__1":{"id":"b","__typename":"CheckSuite"}}}`))
 	}))
 	defer server.Close()
@@ -216,4 +251,23 @@ func TestBatchJobsFamilyQueryUsesRealGraphqlBatchAliases(t *testing.T) {
 	require.Len(t, q.Node, 2)
 	require.Equal(t, "a", q.Node[0].Id)
 	require.Equal(t, "b", q.Node[1].Id)
+	header := &familyHeaderBatch{}
+	details, err = client.Query(context.Background(), header, map[string]interface{}{
+		"node": []map[string]interface{}{{"id": graphql.ID("a")}, {"id": graphql.ID("b")}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, details)
+	require.Len(t, header.Node, 2)
+	require.Equal(t, "a", header.Node[0].Id)
+	require.Equal(t, "b", header.Node[1].Id)
+}
+
+func TestBatchJobsFamiliesBoundParentPayloadBeforeQuery(t *testing.T) {
+	input, _ := familyFixture(t, 1, 1)
+	input.Run = append(input.Run, []byte(strings.Repeat(" ", 16*1024*1024))...)
+	_, err := ReadJobFamilies(context.Background(), []FamilyInput{input}, 20, familyTime, func(interface{}, map[string]interface{}) ([]helper.GraphqlDataError, error) {
+		t.Fatal("oversized batch must be rejected before querying")
+		return nil, nil
+	})
+	require.ErrorContains(t, err, "batch exceeds storage limit")
 }

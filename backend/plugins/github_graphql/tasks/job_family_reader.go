@@ -73,6 +73,38 @@ type familySingle struct {
 	RateLimit struct{ Cost int }
 	Node      familySuite `graphql:"node(id: $id)"`
 }
+
+// The final verification reads only parent identity and the count; fetching
+// all first-page Jobs/steps again would needlessly double normal response volume.
+type familyHeader struct {
+	Id         string
+	Typename   string `graphql:"__typename"`
+	CheckSuite struct {
+		DatabaseId  int64
+		Repository  struct{ DatabaseId int64 }
+		WorkflowRun struct {
+			DatabaseId int64
+			RunAttempt int
+			UpdatedAt  time.Time
+		}
+		CheckRuns struct{ TotalCount int } `graphql:"checkRuns(first: 1, filterBy: {checkType: LATEST})"`
+	} `graphql:"... on CheckSuite"`
+}
+type familyHeaderBatch struct {
+	RateLimit struct{ Cost int }
+	Node      []familyHeader `graphql:"node(id: $id)" graphql-extend:"true"`
+}
+
+func (h familyHeader) suiteIdentity() familySuite {
+	var node familySuite
+	node.Id, node.Typename = h.Id, h.Typename
+	node.CheckSuite.DatabaseId = h.CheckSuite.DatabaseId
+	node.CheckSuite.Repository = h.CheckSuite.Repository
+	node.CheckSuite.WorkflowRun = h.CheckSuite.WorkflowRun
+	node.CheckSuite.CheckRuns.TotalCount = h.CheckSuite.CheckRuns.TotalCount
+	return node
+}
+
 type familyParent struct {
 	ID         int64     `json:"id"`
 	Attempt    int       `json:"run_attempt"`
@@ -102,7 +134,12 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 	parents := make([]familyParent, len(inputs))
 	aliases := make([]map[string]interface{}, len(inputs))
 	seenSuites := map[string]bool{}
+	parentBytes := 0
 	for i, input := range inputs {
+		parentBytes += len(input.Run)
+		if len(input.Run) > 16*1024*1024 || parentBytes > 32*1024*1024 {
+			return nil, fmt.Errorf("GitHub parent batch exceeds storage limit")
+		}
 		p := &parents[i]
 		id := input.Identity
 		if jobsnapshot.ValidateJobs(id, []jobsnapshot.Job{}) != nil || json.Unmarshal(input.Run, p) != nil ||
@@ -130,6 +167,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 		return nil, fmt.Errorf("GitHub suite batch shape changed")
 	}
 	results := make([]FamilyResult, len(inputs))
+	batchJobBytes := 0
 	for i, input := range inputs {
 		result := &results[i]
 		result.Snapshot = jobsnapshot.Snapshot{Identity: input.Identity, ObservedAt: now.UTC()}
@@ -170,7 +208,8 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 					return nil, e
 				}
 				payloadBytes += len(encoded) + 1
-				if payloadBytes > 16*1024*1024-2 {
+				batchJobBytes += len(encoded) + 1
+				if payloadBytes > 16*1024*1024-2 || batchJobBytes > 32*1024*1024-2*len(inputs) {
 					return nil, fmt.Errorf("GitHub family candidate exceeds storage limit")
 				}
 				jobs = append(jobs, job)
@@ -216,8 +255,8 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	verify := &familyBatch{}
-	details, err = query(verify, variables)
+	verify := &familyHeaderBatch{}
+	details, err = query(verify, map[string]interface{}{"node": aliases})
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +276,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 			results[i].Snapshot.State, results[i].Snapshot.Jobs, results[i].Snapshot.Run = "", nil, nil
 			continue
 		}
-		if !sameFamily(verify.Node[i], inputs[i].Identity, parents[i]) || verify.Node[i].CheckSuite.CheckRuns.TotalCount != len(results[i].Snapshot.Jobs) {
+		if !sameFamily(verify.Node[i].suiteIdentity(), inputs[i].Identity, parents[i]) || verify.Node[i].CheckSuite.CheckRuns.TotalCount != len(results[i].Snapshot.Jobs) {
 			return nil, fmt.Errorf("GitHub run changed before publication")
 		}
 	}
