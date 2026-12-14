@@ -94,9 +94,19 @@ func ReadGithubFamilyObservations(instance, request string, after uint64) (Githu
 	if err := db.All(&records, dal.Where("request=? AND task>?", request, after), dal.Orderby("task ASC"), dal.Limit(26)); err != nil {
 		return empty, err
 	}
-	// Count the entire drained pipeline, not just this page or GitHub tasks.
-	// Also retain generic failure for partial/cancelled tasks or inconsistent subtasks.
-	unsuccessful, err := db.Count(dal.From(&models.Task{}), dal.Where("pipeline_id=? AND (status<>? OR NOT EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id) OR EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id AND (s.is_failed IS NULL OR s.is_failed<>0)))", row.Pipeline, models.TASK_COMPLETED))
+	// Count independent failures across the drained pipeline, not only this page.
+	// Downstream tasks closed by receipt finalization without ever starting are
+	// consequences of the preceding failure. Excluding them is diagnostic only:
+	// it does not prove downstream execution or permit metric publication.
+	unsuccessful, err := db.Count(dal.From(&models.Task{}), dal.Where(`
+        pipeline_id=?
+        AND NOT (status=? AND began_at IS NULL AND COALESCE(message,'')=?
+            AND NOT EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id))
+        AND (status<>?
+            OR NOT EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id)
+            OR EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id
+                AND (s.is_failed IS NULL OR s.is_failed<>0)))`,
+		row.Pipeline, models.TASK_CANCELLED, receiptNotStartedMessage, models.TASK_COMPLETED))
 	if err != nil {
 		return empty, err
 	}

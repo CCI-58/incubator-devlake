@@ -24,6 +24,8 @@ import (
 	"time"
 )
 
+const receiptNotStartedMessage = "Not started: receipt pipeline terminated"
+
 // Called with collectionDequeueLock held, only after the pipeline runner and all
 // its workers have exited. Startup resume finishes before the API becomes ready.
 // Do not wait for workers while holding a transaction or this lock.
@@ -52,7 +54,7 @@ func finalizeReceiptFailure(pipeline *models.Pipeline) (err errors.Error) {
 		if err = tx.UpdateColumns(&models.Task{}, []dal.DalSet{
 			{ColumnName: "status", Value: models.TASK_CANCELLED},
 			{ColumnName: "finished_at", Value: pipeline.FinishedAt},
-			{ColumnName: "message", Value: "Not started: receipt pipeline terminated"},
+			{ColumnName: "message", Value: receiptNotStartedMessage},
 		}, dal.Where("id IN ?", taskIDs)); err != nil {
 			return err
 		}
@@ -61,7 +63,7 @@ func finalizeReceiptFailure(pipeline *models.Pipeline) (err errors.Error) {
 		if err = tx.UpdateColumns(&models.Subtask{}, []dal.DalSet{
 			{ColumnName: "is_failed", Value: true},
 			{ColumnName: "finished_at", Value: pipeline.FinishedAt},
-			{ColumnName: "message", Value: "Not started: receipt pipeline terminated"},
+			{ColumnName: "message", Value: receiptNotStartedMessage},
 		}, dal.Where("id IN ?", subIDs)); err != nil {
 			return err
 		}

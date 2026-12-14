@@ -67,3 +67,9 @@ CCI #3975 / DevLake #17。起動受付・collectorの組込みを実装中。以
 既知欠損の最終subtaskは通常の`SUBTASK_FAILED`に加えて、同じattemptの`SUBTASK_SOURCE_INCOMPLETE`を記録する。失敗は維持し、文字列一致だけで既知欠損と判定しない。両方の記録が必要であり、未知エラー・取消・記録失敗・未実行の下流処理を許可へ変えない。このAPIのみでは指標利用を許可せず、対応capabilityの宣言・CCIでの実journal/依存/版の照合は引き続き実装中。
 
 観測APIはさらに、実subtask行とappend-only journalを照合する。各予定stageで最新attemptの開始・終了イベントを求め、名前だけの成功、helperだけの成功、欠けた終端、重複・同時刻で順序不明の最新attempt、別task/期間、未知失敗を拒否する。未確認件数がある場合だけ、最後のfinalizerが失敗し、同attemptの型付き不足イベントを持つことを確認する。返す`execution`には各stageのattempt/start/end/不足イベントIDを含め、CCI側も予定stageの全件対応とID重複を検証する。これは当該taskの証拠であり、他task・下流・指標期間・CCI設定版の照合は別途必要である。
+
+### 失敗理由表示と未着手の後続処理
+
+観測APIの `unsuccessfulTasks` は独立した失敗を数える診断用の値であり、後続処理の実行証拠ではない。終了処理が付けた `Not started: receipt pipeline terminated` を持ち、`TASK_CANCELLED`・開始時刻なし・subtask行なしの全条件を満たすtaskだけは除外する。GitHub取得不能のため未着手となったDORA/refdiffが、取得不能理由の表示を妨げないようにするためである。開始済み取消、通常の失敗、subtask実行証拠あり、別の取消理由は引き続き数える。ユーザーによる収集取消は従来どおりAPIが拒否する。
+
+未着手taskを除外してもreceiptは失敗のままであり、DORAの計算・公開を許可する根拠にはならない。MySQL回帰では、実際の終了処理によるCREATEDからCANCELLEDへの遷移、GitHub finalizerの型付き失敗、後続DORA/refdiff、同一stageの追加失敗を一緒に検証する。

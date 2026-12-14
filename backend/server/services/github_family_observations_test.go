@@ -216,4 +216,64 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 	require.NoError(t, g.Model(&githubfamilies.Observation{}).Where("task=?", 26).Update("hash", strings.Repeat("0", 64)).Error)
 	_, readErr = ReadGithubFamilyObservations(instance, request, 25)
 	require.Error(t, readErr, "corruption must not return partial evidence")
+
+	// Real staged failure: the family finalizer fails, then receipt finalization
+	// closes unstarted DORA/refdiff tasks. Only the source failure is diagnostic.
+	var incomplete githubfamilies.Observation
+	require.NoError(t, g.First(&incomplete, "task=?", 26).Error)
+	var outcome githubfamilies.ObservationPayload
+	require.NoError(t, json.Unmarshal([]byte(incomplete.Payload), &outcome))
+	outcome.Unconfirmed = 1
+	frozen, marshalErr := json.Marshal(outcome)
+	require.NoError(t, marshalErr)
+	require.NoError(t, g.Model(&incomplete).Updates(map[string]interface{}{
+		"payload": string(frozen), "hash": fmt.Sprintf("%x", sha256.Sum256(frozen)),
+	}).Error)
+	require.NoError(t, g.Model(&githubObservationScopeFixture{}).Where("repository_id=?", 26).Update("generation", 7).Error)
+	require.NoError(t, g.Model(&models.Task{}).Where("id=?", 26).Update("status", models.TASK_FAILED).Error)
+	require.NoError(t, g.Model(&models.Subtask{}).Where("task_id=? AND name=?", 26, githubfamilies.Finalizer).Update("is_failed", true).Error)
+	var failedEvent models.CollectionObservation
+	require.NoError(t, g.First(&failedEvent, "task_id=? AND subtask=? AND event=?", 26, githubfamilies.Finalizer, "SUBTASK_SUCCEEDED").Error)
+	require.NoError(t, g.Model(&failedEvent).Update("event", "SUBTASK_FAILED").Error)
+	failedEvent.ID, failedEvent.Event = uuid.NewString(), "SUBTASK_SOURCE_INCOMPLETE"
+	require.NoError(t, g.Create(&failedEvent).Error)
+	downstream := []models.Task{
+		{Plugin: "dora", PipelineId: 10, PipelineRow: 2, PipelineCol: 1, Status: models.TASK_CREATED},
+		{Plugin: "refdiff", PipelineId: 10, PipelineRow: 3, PipelineCol: 1, Status: models.TASK_CREATED},
+	}
+	require.NoError(t, g.Create(&downstream).Error)
+	require.NoError(t, g.Model(&models.Pipeline{}).Where("id=?", 10).Updates(map[string]interface{}{"status": models.TASK_FAILED, "total_tasks": 28}).Error)
+	staged, stagedErr := ReadGithubFamilyObservations(instance, request, 25)
+	require.NoError(t, stagedErr)
+	require.EqualValues(t, 1, staged.UnsuccessfulTasks)
+	require.True(t, staged.Receipt.Ended)
+	require.False(t, staged.Receipt.Succeeded)
+	require.True(t, staged.Items[0].GenerationCurrent)
+	require.NotEmpty(t, staged.Items[0].Execution[6].SourceIncomplete)
+	for _, task := range downstream {
+		var closed models.Task
+		require.NoError(t, g.First(&closed, task.ID).Error)
+		require.Equal(t, models.TASK_CANCELLED, closed.Status)
+		require.Equal(t, receiptNotStartedMessage, closed.Message)
+		require.Nil(t, closed.BeganAt)
+	}
+	// Real same-stage failures and cancellations with execution evidence still count.
+	for _, status := range []string{models.TASK_FAILED, models.TASK_CANCELLED} {
+		extra := models.Task{Plugin: "jira", PipelineId: 10, PipelineRow: 1, PipelineCol: 27,
+			Status: status, BeganAt: &stamp, FinishedAt: &finished, Message: receiptNotStartedMessage}
+		require.NoError(t, g.Create(&extra).Error)
+		require.NoError(t, g.Model(&models.Pipeline{}).Where("id=?", 10).Update("total_tasks", 29).Error)
+		mixed, mixedErr := ReadGithubFamilyObservations(instance, request, 25)
+		require.NoError(t, mixedErr)
+		require.EqualValues(t, 2, mixed.UnsuccessfulTasks)
+		require.NoError(t, g.Delete(&extra).Error)
+	}
+	require.NoError(t, g.Model(&models.Pipeline{}).Where("id=?", 10).Update("total_tasks", 28).Error)
+	require.NoError(t, g.Create(&models.Subtask{TaskID: downstream[0].ID, Name: "unexpected", BeganAt: &stamp, FinishedAt: &finished}).Error)
+	withSubtask, withSubtaskErr := ReadGithubFamilyObservations(instance, request, 25)
+	require.NoError(t, withSubtaskErr)
+	require.EqualValues(t, 2, withSubtask.UnsuccessfulTasks, "subtask evidence prevents unstarted exclusion")
+	require.NoError(t, g.Model(&collectionReceiptRow{}).Where("request=?", request).Update("cancel_requested", true).Error)
+	_, readErr = ReadGithubFamilyObservations(instance, request, 25)
+	require.Error(t, readErr, "user cancellation remains rejected")
 }
