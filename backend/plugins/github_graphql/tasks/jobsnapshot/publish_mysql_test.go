@@ -27,6 +27,7 @@ import (
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/models/common"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/devops"
+	"github.com/apache/incubator-devlake/core/plugin"
 	"github.com/apache/incubator-devlake/helpers/pluginhelper/api"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
 	"github.com/apache/incubator-devlake/plugins/github/models"
@@ -36,7 +37,16 @@ import (
 	"gorm.io/gorm"
 )
 
+type githubPluginFixture struct{}
+
+func (githubPluginFixture) Name() string        { return "github" }
+func (githubPluginFixture) Description() string { return "test GitHub domain ID registration" }
+func (githubPluginFixture) RootPkgPath() string {
+	return "github.com/apache/incubator-devlake/plugins/github"
+}
+
 func TestRunFamilyMysqlAtomicReplacementAndMissingRetention(t *testing.T) {
+	require.Nil(t, plugin.RegisterPlugin("github", githubPluginFixture{}))
 	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("isolated MySQL not configured")

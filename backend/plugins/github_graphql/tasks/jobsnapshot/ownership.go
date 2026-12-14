@@ -212,15 +212,9 @@ func SaveOwned(ctx context.Context, db dal.Dal, snapshot Snapshot, lease Lease, 
 	}
 	snapshot.principal, snapshot.request, snapshot.generation = lease.Principal, lease.Request, lease.Generation+1
 	err := save(db, snapshot, lease.Pipeline, lease.Task, publish, func(tx dal.Transaction) errors.Error {
-		if err := validateLease(ctx, tx, lease); err != nil {
+		scope, err := lockOwnedScope(ctx, tx, lease)
+		if err != nil {
 			return err
-		}
-		var scope ScopeFence
-		if err := tx.First(&scope, dal.Where("connection=? AND repository_id=?", lease.Connection, lease.RepositoryID), dal.Lock(true, false)); err != nil {
-			return err
-		}
-		if scope.Instance != lease.Instance || scope.Request != lease.Request || scope.Pipeline != lease.Pipeline || scope.Task != lease.Task || scope.OptionsHash != lease.OptionsHash || scope.Principal != lease.Principal || scope.Generation != lease.Generation || scope.Generation == ^uint64(0) {
-			return errors.Default.New("GitHub publication owner or generation changed")
 		}
 		newer, err := tx.Count(dal.From(&Record{}), dal.Where("connection=? AND repository_id=? AND run=? AND attempt>? AND complete_at IS NOT NULL", lease.Connection, lease.RepositoryID, snapshot.Identity.Run, snapshot.Identity.Attempt))
 		if err != nil {
@@ -233,11 +227,25 @@ func SaveOwned(ctx context.Context, db dal.Dal, snapshot Snapshot, lease Lease, 
 		if ctx.Err() != nil {
 			return errors.Default.New("GitHub publication cancelled")
 		}
-		return tx.UpdateAllColumn(&scope)
+		return tx.UpdateAllColumn(scope)
 	}, ctx)
 	if err != nil {
 		return lease, err
 	}
 	lease.Generation++
 	return lease, nil
+}
+
+func lockOwnedScope(ctx context.Context, tx dal.Transaction, lease Lease) (*ScopeFence, errors.Error) {
+	if err := validateLease(ctx, tx, lease); err != nil {
+		return nil, err
+	}
+	var scope ScopeFence
+	if err := tx.First(&scope, dal.Where("connection=? AND repository_id=?", lease.Connection, lease.RepositoryID), dal.Lock(true, false)); err != nil {
+		return nil, err
+	}
+	if scope.Instance != lease.Instance || scope.Request != lease.Request || scope.Pipeline != lease.Pipeline || scope.Task != lease.Task || scope.OptionsHash != lease.OptionsHash || scope.Principal != lease.Principal || scope.Generation != lease.Generation || scope.Generation == ^uint64(0) {
+		return nil, errors.Default.New("GitHub publication owner or generation changed")
+	}
+	return &scope, nil
 }

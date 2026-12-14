@@ -20,6 +20,7 @@ package jobsnapshot
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	var databaseName string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
 	require.Equal(t, "lake_sourcecontrol_test", databaseName)
-	tables := []interface{}{&Record{}, &ScopeFence{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	tables := []interface{}{&Record{}, &ScopeFence{}, &RESTCandidate{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, query := range []string{
@@ -88,12 +89,22 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	j := job(1)
 	j.CheckRunID = 1001
 	snapshot := Snapshot{Identity: fixture, State: Complete, Jobs: []Job{j}, ObservedAt: observed}
+	progress := RESTProgress{Identity: fixture, Endpoint: "https://api.github.com/", NextPage: 2, Expected: 2, Jobs: []Job{j}, RunHash: strings.Repeat("a", 64)}
+	require.Nil(t, SaveRESTProgress(context.Background(), db, owned, progress))
+	resumed, progressErr := LoadRESTProgress(context.Background(), dalgorm.NewDalgorm(database), owned, fixture)
+	require.Nil(t, progressErr)
+	require.Equal(t, progress, resumed)
 	publish := func(tx dal.Transaction, s Snapshot) errors.Error {
 		return tx.CreateOrUpdate(&publicationFixture{ID: 1, Value: s.ObservedAt.Format(time.RFC3339)})
 	}
 	current, err := SaveOwned(context.Background(), db, snapshot, owned, publish)
 	require.Nil(t, err)
 	require.EqualValues(t, 1, current.Generation)
+	require.NotNil(t, DiscardRESTProgress(context.Background(), db, owned, fixture), "stale owner must not erase a candidate")
+	require.Nil(t, DiscardRESTProgress(context.Background(), db, current, fixture))
+	empty, progressErr := LoadRESTProgress(context.Background(), db, current, fixture)
+	require.Nil(t, progressErr)
+	require.Zero(t, empty.NextPage)
 	_, err = SaveOwned(context.Background(), db, snapshot, owned, publish)
 	require.NotNil(t, err, "old generation must not overwrite")
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)

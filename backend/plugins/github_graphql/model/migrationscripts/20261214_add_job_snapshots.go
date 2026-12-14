@@ -33,7 +33,7 @@ func (*addJobSnapshots) Name() string {
 	return "add non-destructive GitHub job snapshots and reprobe budget"
 }
 func (*addJobSnapshots) Up(res context.BasicRes) errors.Error {
-	for _, table := range []interface{}{&jobSnapshot20261214{}, &jobScopeFence20261214{}, &jobProbeBudget20261214{}, &jobProbeUsage20261214{}} {
+	for _, table := range []interface{}{&jobSnapshot20261214{}, &jobScopeFence20261214{}, &jobRESTCandidate20261214{}, &jobProbeBudget20261214{}, &jobProbeUsage20261214{}} {
 		if err := res.GetDal().AutoMigrate(table); err != nil {
 			return err
 		}
@@ -103,3 +103,15 @@ type jobScopeFence20261214 struct {
 }
 
 func (jobScopeFence20261214) TableName() string { return "_tool_github_snapshot_scopes" }
+
+type jobRESTCandidate20261214 struct {
+	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
+	Run          int64  `gorm:"primaryKey;autoIncrement:false"`
+	Attempt      int
+	OptionsHash  string `gorm:"type:varchar(64)"`
+	Principal    string `gorm:"type:varchar(64)"`
+	Payload      []byte `gorm:"type:longblob"`
+}
+
+func (jobRESTCandidate20261214) TableName() string { return "_tool_github_rest_candidates" }
