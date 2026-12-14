@@ -121,6 +121,8 @@ func ListRunCandidates(ctx context.Context, repositoryID int64, from, until time
 		}
 		return p, nil
 	}
+	// Only keep witnesses from active partition ancestors (at most 30 per level).
+	witnesses := map[int64]bool{}
 	var visit func(time.Time, time.Time, int) error
 	visit = func(start, end time.Time, depth int) error {
 		if depth > 48 {
@@ -135,6 +137,21 @@ func ListRunCandidates(ctx context.Context, repositoryID int64, from, until time
 			if seconds <= 1 {
 				return fmt.Errorf("GitHub run listing exceeds API cap within one second")
 			}
+			// GitHub may saturate total_count itself. It is a lower bound,
+			// not an exact sum for child windows. Retain the IDs actually seen
+			// here so their disappearance cannot be hidden by that saturation.
+			partitionIDs := make([]int64, 0, len(*first.Runs))
+			for _, raw := range *first.Runs {
+				var candidate listedRun
+				if json.Unmarshal(raw, &candidate) != nil || candidate.ID <= 0 || candidate.Repository.ID != repositoryID ||
+					candidate.CreatedAt.Before(start) || !candidate.CreatedAt.Before(end) {
+					return fmt.Errorf("invalid GitHub partition witness")
+				}
+				if _, exists := witnesses[candidate.ID]; !exists {
+					witnesses[candidate.ID] = false
+					partitionIDs = append(partitionIDs, candidate.ID)
+				}
+			}
 			middle := start.Add(time.Duration(seconds/2) * time.Second)
 			// Newest windows first, matching the legacy run-list ordering.
 			before := result.Count
@@ -144,8 +161,14 @@ func ListRunCandidates(ctx context.Context, repositoryID int64, from, until time
 			if err := visit(start, middle, depth+1); err != nil {
 				return err
 			}
-			if result.Count-before != int64(*first.Total) {
+			if result.Count-before < int64(*first.Total) {
 				return fmt.Errorf("GitHub run listing changed while partitioning")
+			}
+			for _, id := range partitionIDs {
+				if !witnesses[id] {
+					return fmt.Errorf("GitHub run disappeared while partitioning")
+				}
+				delete(witnesses, id)
 			}
 			return nil
 		}
@@ -169,6 +192,9 @@ func ListRunCandidates(ctx context.Context, repositoryID int64, from, until time
 					return fmt.Errorf("completed GitHub run has no Check Suite identity")
 				}
 				seen[candidate.ID] = true
+				if _, witnessed := witnesses[candidate.ID]; witnessed {
+					witnesses[candidate.ID] = true
+				}
 				key, _ := json.Marshal(candidate)
 				_, _ = digest.Write(key)
 				_, _ = digest.Write([]byte{'\n'})

@@ -81,6 +81,14 @@ func TestRunListingDoesNotStopAtAnUnfinishedFirstPage(t *testing.T) {
 }
 
 func TestRunListingSplitsSearchCapWithoutLosingBoundarySecond(t *testing.T) {
+	for _, capped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("capped=%v", capped), func(t *testing.T) {
+			testRunListingPartition(t, capped)
+		})
+	}
+}
+
+func testRunListingPartition(t *testing.T, capped bool) {
 	calls, emitted := 0, 0
 	fetch := listingFetch(t, func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
 		calls++
@@ -105,7 +113,11 @@ func TestRunListingSplitsSearchCapWithoutLosingBoundarySecond(t *testing.T) {
 		if hi > len(all) {
 			hi = len(all)
 		}
-		return 200, listingPage(t, len(all), all[lo:hi]), nil
+		total := len(all)
+		if capped && total > 1000 {
+			total = 1000
+		}
+		return 200, listingPage(t, total, all[lo:hi]), nil
 	})
 	seen := map[int64]bool{}
 	got, err := ListRunCandidates(context.Background(), 100, listingStart, listingStart.Add(2*time.Second), fetch, func(rows []json.RawMessage) error {
@@ -186,4 +198,28 @@ func TestRunListingStagingFailureAndFutureRangeDoNotCertify(t *testing.T) {
 		return 0, nil, nil
 	}, func([]json.RawMessage) error { return nil })
 	require.Error(t, err)
+}
+
+func TestRunListingCappedPartitionCannotLoseObservedRun(t *testing.T) {
+	fetch := listingFetch(t, func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if strings.HasSuffix(q.Get("created"), listingStart.Add(time.Second).Format(time.RFC3339)) && strings.HasPrefix(q.Get("created"), listingStart.Format(time.RFC3339)+"..") {
+			return 200, listingPage(t, 1000, []json.RawMessage{listingRow(t, 9999, listingStart, "completed")}), nil
+		}
+		created := listingStart
+		offset := 0
+		if strings.HasPrefix(q.Get("created"), listingStart.Add(time.Second).Format(time.RFC3339)) {
+			created = created.Add(time.Second)
+			offset = 500
+		}
+		number, err := strconv.Atoi(q.Get("page"))
+		require.NoError(t, err)
+		rows := []json.RawMessage{}
+		for i := (number-1)*30 + 1; i <= number*30 && i <= 500; i++ {
+			rows = append(rows, listingRow(t, offset+i, created, "completed"))
+		}
+		return 200, listingPage(t, 500, rows), nil
+	})
+	got, err := ListRunCandidates(context.Background(), 100, listingStart, listingStart.Add(2*time.Second), fetch, func([]json.RawMessage) error { return nil })
+	require.ErrorContains(t, err, "disappeared while partitioning")
+	require.Empty(t, got.Digest)
 }
