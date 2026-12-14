@@ -250,6 +250,17 @@ func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
 	identityStarted := false
 	ok, e = reserveProbe(restarted, 52, "next", 320, &identity, &identityStarted)
 	require.Nil(t, e)
+	if !ok {
+		var budgets []ReprobeBudget
+		var scopes []ProbeScopeBudget
+		var targets []ProbeTarget
+		var usages []ReprobeRequestUsage
+		require.NoError(t, db.All(&budgets))
+		require.NoError(t, db.All(&scopes))
+		require.NoError(t, db.All(&targets))
+		require.NoError(t, db.All(&usages))
+		t.Logf("synthetic fixture reservation target=%+v budget=%+v scopes=%+v targets=%+v usages=%+v", identity, budgets, scopes, targets, usages)
+	}
 	require.True(t, ok, "the expired identity target is eligible again in a different request")
 	require.False(t, started, "a refused target has not started consuming its turn")
 	ok, e = reserveProbe(restarted, 52, "next", 320, &a, &started)
