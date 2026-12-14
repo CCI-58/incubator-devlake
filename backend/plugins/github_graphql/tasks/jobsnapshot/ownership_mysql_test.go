@@ -19,6 +19,7 @@ package jobsnapshot
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -88,6 +89,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.Nil(t, err)
 	j := job(1)
 	j.CheckRunID = 1001
+	j.Steps = json.RawMessage(`[]`)
 	snapshot := Snapshot{Identity: fixture, State: Complete, Jobs: []Job{j}, ObservedAt: observed}
 	progress := RESTProgress{Identity: fixture, Endpoint: "https://api.github.com/", NextPage: 2, Expected: 2, Jobs: []Job{j}, RunHash: strings.Repeat("a", 64)}
 	require.Nil(t, SaveRESTProgress(context.Background(), db, owned, progress))
