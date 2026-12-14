@@ -60,7 +60,7 @@ func currentGithubGapTask(instance, request string, task uint64) (githubfamilies
 	if task > 0 {
 		after = task - 1
 	}
-	page, err := ReadGithubFamilyObservations(instance, request, after)
+	page, err := readGithubFamilyObservations(instance, request, after, 1)
 	if err != nil {
 		return p, err
 	}

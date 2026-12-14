@@ -122,3 +122,19 @@ func TestReceiptGithubSnapshotAdmissionMysql(t *testing.T) {
 	t.Cleanup(func() { db = old })
 	require.NotNil(t, allowReceiptTaskStart(20))
 }
+
+func TestReceiptGithubFamilyActivationPreservesPlans(t *testing.T) {
+	plan := snapshotPlan(0, 100)
+	require.Nil(t, enableGithubFamilyPlan(plan))
+	require.Equal(t, 1, plan[0][0].Options[githubSnapshotOption])
+	require.Equal(t, githubfamilies.RequiredStages(), plan[0][0].Subtasks)
+	require.Nil(t, enableGithubFamilyPlan(plan))
+	require.Len(t, plan[0][0].Subtasks, 7, "repeat does not duplicate finalizer")
+	partial := snapshotPlan(0, 100)
+	partial[0][0].Subtasks = partial[0][0].Subtasks[:2]
+	require.NotNil(t, enableGithubFamilyPlan(partial), "custom partial plan must not be expanded")
+	rest := snapshotPlan(0, 100)
+	rest[0][0].Plugin = "github"
+	require.Nil(t, enableGithubFamilyPlan(rest))
+	require.NotContains(t, rest[0][0].Options, githubSnapshotOption, "REST mode remains unchanged")
+}

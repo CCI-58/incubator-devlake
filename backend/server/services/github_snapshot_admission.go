@@ -214,3 +214,57 @@ func reserveGithubSnapshotScopes(tx dal.Dal, scopes []githubSnapshotReservation)
 	}
 	return nil
 }
+
+// Capability is opt-in and requires every durable table, not merely a version string.
+func GithubFamilyCapability() int {
+	if !githubSnapshotEnabled() {
+		return 0
+	}
+	for _, table := range []string{githubSnapshotScopeTable, "_tool_github_family_observations", "_tool_github_job_snapshots", "_tool_github_run_worksets", "_tool_github_run_work_items", "_tool_github_rest_candidates", "_tool_github_reprobe_budgets", "_tool_github_reprobe_request_usage", "_tool_github_reprobe_targets", "_tool_github_reprobe_scope_budgets"} {
+		if !db.HasTable(table) {
+			return 0
+		}
+	}
+	return 1
+}
+
+// Add the finalizer only to an explicitly selected, complete GraphQL Run/Jobs
+// plan. Partial/custom plans and other plugins are never silently expanded.
+func enableGithubFamilyPlan(plan models.PipelinePlan) errors.Error {
+	for _, stage := range plan {
+		for _, task := range stage {
+			if task == nil || task.Plugin != "github_graphql" || !githubWritesRuns(task.Subtasks) {
+				continue
+			}
+			if len(task.Subtasks) == 0 {
+				return errors.BadInput.New("GitHub family activation requires explicit subtasks")
+			}
+			selected := map[string]bool{}
+			for _, name := range task.Subtasks {
+				selected[name] = true
+			}
+			for _, name := range githubfamilies.RequiredStages() {
+				if name != githubfamilies.Finalizer && !selected[name] {
+					return errors.BadInput.New("GitHub family activation requires the complete Run and Jobs plan")
+				}
+			}
+			value, err := decodeGithubSnapshotTask(task)
+			if err != nil {
+				return err
+			}
+			if value.Version != 0 && value.Version != 1 {
+				return errors.BadInput.New("unsupported GitHub family version")
+			}
+			options := make(map[string]interface{}, len(task.Options)+1)
+			for key, value := range task.Options {
+				options[key] = value
+			}
+			options[githubSnapshotOption] = 1
+			task.Options = options
+			if !selected[githubfamilies.Finalizer] {
+				task.Subtasks = append(append([]string{}, task.Subtasks...), githubfamilies.Finalizer)
+			}
+		}
+	}
+	return nil
+}

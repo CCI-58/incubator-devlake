@@ -55,7 +55,14 @@ type GithubFamilyObservationPage struct {
 // evidence that every task succeeded: the caller must match the actual plan,
 // subtask journal (including typed incomplete events), and metric dependencies.
 func ReadGithubFamilyObservations(instance, request string, after uint64) (GithubFamilyObservationPage, errors.Error) {
+	return readGithubFamilyObservations(instance, request, after, 25)
+}
+
+func readGithubFamilyObservations(instance, request string, after uint64, limit int) (GithubFamilyObservationPage, errors.Error) {
 	var empty GithubFamilyObservationPage
+	if limit < 1 || limit > 25 {
+		return empty, errors.BadInput.New("invalid observation page size")
+	}
 	if !receiptIDPattern.MatchString(request) || !receiptIDPattern.MatchString(instance) {
 		return empty, errors.BadInput.New("invalid GitHub observation identity")
 	}
@@ -91,7 +98,7 @@ func ReadGithubFamilyObservations(instance, request string, after uint64) (Githu
 		return empty, errors.HttpStatus(409).New("GitHub observation pipeline was cancelled")
 	}
 	var records []githubfamilies.Observation
-	if err := db.All(&records, dal.Where("request=? AND task>?", request, after), dal.Orderby("task ASC"), dal.Limit(26)); err != nil {
+	if err := db.All(&records, dal.Where("request=? AND task>?", request, after), dal.Orderby("task ASC"), dal.Limit(limit+1)); err != nil {
 		return empty, err
 	}
 	// Count independent failures across the drained pipeline, not only this page.
@@ -113,7 +120,7 @@ func ReadGithubFamilyObservations(instance, request string, after uint64) (Githu
 	result := GithubFamilyObservationPage{Protocol: 1, Receipt: receipt, Items: []GithubFamilyObservationView{}, UnsuccessfulTasks: unsuccessful}
 	size := 0
 	for i, record := range records {
-		if i == 25 || size+len(record.Payload) > 1024*1024 {
+		if i == limit || size+len(record.Payload) > 1024*1024 {
 			if len(result.Items) == 0 {
 				return empty, errors.HttpStatus(503).New("GitHub observation exceeds read limit")
 			}
