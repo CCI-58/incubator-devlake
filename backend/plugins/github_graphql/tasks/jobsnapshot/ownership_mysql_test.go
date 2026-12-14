@@ -111,6 +111,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 		{ConnectionId: 52, RepoId: 100, ID: 4, GithubCreatedAt: &before},
 		{ConnectionId: 52, RepoId: 100, ID: 5, GithubCreatedAt: &upper},
 		{ConnectionId: 52, RepoId: 100, ID: 6},
+		{ConnectionId: 52, RepoId: 100, ID: 9}, // this date is recovered by the fresh listing
 	} {
 		require.Nil(t, db.Create(&row))
 	}
@@ -142,7 +143,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.NotEmpty(t, retained.RunBody)
 	toolCount, toolErr := db.Count(dal.From(&githubModels.GithubRun{}))
 	require.Nil(t, toolErr)
-	require.EqualValues(t, 4, toolCount, "period selection must not delete legacy history")
+	require.EqualValues(t, 5, toolCount, "period selection must not delete legacy history")
 	require.EqualValues(t, 1, work.Count, "only newly listed rows count as enumeration")
 	items, readErr := ReadRunWorkset(context.Background(), dalgorm.NewDalgorm(database), owned, 0, 10)
 	require.Nil(t, readErr)

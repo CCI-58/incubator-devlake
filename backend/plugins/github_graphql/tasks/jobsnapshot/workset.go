@@ -100,6 +100,11 @@ func CollectRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until
 	if count != listing.Count {
 		return RunWorkset{}, errors.Default.New("GitHub staged listing count changed")
 	}
+	unknown, err := countUndatedRuns(tx, lease)
+	if err != nil {
+		return RunWorkset{}, err
+	}
+	work.UnknownDateCount = unknown
 	work.Sealed, work.Count, work.Digest = true, listing.Count, listing.Digest
 	if err := tx.UpdateAllColumn(&work); err != nil {
 		return RunWorkset{}, err
@@ -145,7 +150,7 @@ func beginRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until t
 	if err := tx.UpdateColumns(&RunWorkItem{}, []dal.DalSet{{ColumnName: "listed", Value: false}, {ColumnName: "selected", Value: false}}, worksetWhere(lease)); err != nil {
 		return RunWorkset{}, err
 	}
-	unknown, err := tx.Count(dal.From("_tool_github_runs"), dal.Where("connection_id=? AND repo_id=? AND github_created_at IS NULL", lease.Connection, lease.RepositoryID))
+	unknown, err := countUndatedRuns(tx, lease)
 	if err != nil {
 		return RunWorkset{}, err
 	}
@@ -264,4 +269,13 @@ func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, l
 		return nil, errors.Convert(err)
 	}
 	return rows, nil
+}
+
+// Fresh listing metadata can resolve an old undated row. Retaining the original
+// count after that would make repaired history remain permanently unprovable.
+func countUndatedRuns(tx dal.Transaction, lease Lease) (int64, errors.Error) {
+	return tx.Count(dal.From("_tool_github_runs"), dal.Where(`connection_id=? AND repo_id=? AND github_created_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM _tool_github_run_work_items w
+ WHERE w.connection=? AND w.repository_id=? AND w.run_id=_tool_github_runs.id
+ AND w.listed=true AND w.candidate_created_at IS NOT NULL)`, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID))
 }
