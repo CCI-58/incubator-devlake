@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/config"
 	"github.com/apache/incubator-devlake/core/context"
 	"github.com/apache/incubator-devlake/core/dal"
@@ -100,5 +101,37 @@ func TestJournalRunnerConfigurationAndDirectRun(t *testing.T) {
 				require.Empty(t, db.events)
 			}
 		})
+	}
+}
+
+func TestJournalGithubSnapshotDoesNotRequireGlobalObservationFlag(t *testing.T) {
+	for _, tc := range []struct {
+		plugin   string
+		version  interface{}
+		observed bool
+	}{
+		{"github_graphql", 1, true}, {"github_graphql", float64(1), true},
+		{"github_graphql", nil, false}, {"github_graphql", 0, false},
+		{"github_graphql", 2, false}, {"github_graphql", "1", false}, {"github", 1, false},
+	} {
+		cfg := viper.New()
+		cfg.Set("CCI_COLLECTION_OBSERVATIONS_ENABLED", false)
+		db := &journalDal{}
+		task := &models.Task{Model: common.Model{ID: 11}, PipelineId: 7, Plugin: tc.plugin, Options: map[string]interface{}{"cciJobSnapshotVersion": tc.version}}
+		entry := withCollectionJournal(journalResources{cfg: cfg, db: db}, task, func(ctx plugin.SubTaskContext) errors.Error {
+			execution, observed := collectionjournal.CurrentExecution(ctx)
+			require.Equal(t, tc.observed, observed)
+			if observed {
+				require.EqualValues(t, 7, execution.Pipeline)
+				require.EqualValues(t, 11, execution.Task)
+			}
+			return nil
+		})
+		require.NoError(t, entry(journalSubContext{}))
+		if tc.observed {
+			require.Len(t, db.events, 2)
+		} else {
+			require.Empty(t, db.events)
+		}
 	}
 }
