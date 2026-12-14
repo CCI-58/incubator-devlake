@@ -152,6 +152,20 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 		if !strings.EqualFold(current, canonical) {
 			return fmt.Errorf("GitHub repository renamed during collection")
 		}
+		// Repository metadata visibility does not imply Actions permission. GitHub
+		// may mask an inaccessible run as 404; require a valid Actions list response
+		// with the identical credential before recording a target-level gap.
+		status, body, err := fetch(ctx, "repos/"+canonical+"/actions/runs", url.Values{"per_page": {"1"}, "page": {"1"}})
+		if err != nil {
+			return err
+		}
+		var access struct {
+			Total *int               `json:"total_count"`
+			Runs  *[]json.RawMessage `json:"workflow_runs"`
+		}
+		if status != 200 || json.Unmarshal(body, &access) != nil || access.Total == nil || *access.Total < 0 || access.Runs == nil {
+			return fmt.Errorf("GitHub Actions access unconfirmed (HTTP %d)", status)
+		}
 		return nil
 	}
 	root := "repos/" + identity.Repository + "/actions/runs/" + strconv.FormatInt(identity.Run, 10) + "/attempts/" + strconv.Itoa(identity.Attempt)

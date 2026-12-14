@@ -167,6 +167,24 @@ func (apiClient *GraphqlAsyncClient) SetGetRateCost(getRateCost func(q interface
 // []graphql.DataError are the errors returned in response body
 // errors.Error is other error
 func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]interface{}) ([]graphql.DataError, error) {
+	return apiClient.query(q, variables, nil)
+}
+
+// QueryWithMetadata retains the error type/path discarded by the GraphQL decoder.
+// It requires a GraphqlMetadataTransport on the same authenticated HTTP client.
+func (apiClient *GraphqlAsyncClient) QueryWithMetadata(q interface{}, variables map[string]interface{}) ([]GraphqlDataError, error) {
+	metadata := &graphqlMetadata{}
+	dataErrors, err := apiClient.query(q, variables, metadata)
+	if err != nil {
+		return nil, err
+	}
+	if !metadata.captured || len(dataErrors) != len(metadata.errors) {
+		return nil, fmt.Errorf("GraphQL error metadata unavailable")
+	}
+	return metadata.errors, nil
+}
+
+func (apiClient *GraphqlAsyncClient) query(q interface{}, variables map[string]interface{}, metadata *graphqlMetadata) ([]graphql.DataError, error) {
 	apiClient.waitGroup.Add(1)
 	defer apiClient.waitGroup.Done()
 	apiClient.mu.Lock()
@@ -189,6 +207,10 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 			return nil, err
 		}
 		requestCtx, cancel := context.WithTimeout(apiClient.ctx, apiClient.requestTimeout)
+		if metadata != nil {
+			*metadata = graphqlMetadata{}
+			requestCtx = context.WithValue(requestCtx, graphqlMetadataKey{}, metadata)
+		}
 		dataErrors, err := apiClient.client.Query(requestCtx, q, variables)
 		cancel()
 		if err == nil {

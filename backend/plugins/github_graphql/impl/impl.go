@@ -38,6 +38,7 @@ import (
 	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
 	"github.com/apache/incubator-devlake/plugins/github_graphql/model/migrationscripts"
 	"github.com/apache/incubator-devlake/plugins/github_graphql/tasks"
+	"github.com/apache/incubator-devlake/plugins/github_graphql/tasks/jobsnapshot"
 	"github.com/merico-dev/graphql"
 	"golang.org/x/oauth2"
 )
@@ -78,6 +79,9 @@ func (p GithubGraphql) Name() string {
 func (p GithubGraphql) GetTablesInfo() []dal.Tabler {
 	return []dal.Tabler{
 		&models.GithubDeployment{},
+		&jobsnapshot.Record{},
+		&jobsnapshot.ReprobeBudget{},
+		&jobsnapshot.ReprobeRequestUsage{},
 	}
 }
 
@@ -207,6 +211,7 @@ func (p GithubGraphql) PrepareTaskData(taskCtx plugin.TaskContext, options map[s
 	}
 
 	httpClient := oauth2.NewClient(oauthContext, src)
+	httpClient.Transport = helper.GraphqlMetadataTransport{Base: httpClient.Transport}
 	endpoint, err := errors.Convert01(url.Parse(connection.Endpoint))
 	if err != nil {
 		return nil, errors.BadInput.Wrap(err, fmt.Sprintf("malformed connection endpoint supplied: %s", connection.Endpoint))

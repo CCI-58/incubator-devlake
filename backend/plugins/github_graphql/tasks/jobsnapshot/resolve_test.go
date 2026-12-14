@@ -201,6 +201,9 @@ func TestCancelledCollectionNeverQueriesOrPublishes(t *testing.T) {
 // Existing run/page tests assume that the repository itself remains readable.
 func withRepository(fetch Fetch) Fetch {
 	return func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if path == "repos/owner/repo/actions/runs" {
+			return 200, []byte(`{"total_count":0,"workflow_runs":[]}`), nil
+		}
 		if path == "repositories/100" {
 			return 200, []byte(`{"id":100,"full_name":"owner/repo"}`), nil
 		}
@@ -275,5 +278,25 @@ func TestAccessLostAfterInitialRepositoryProbeFailsClosed(t *testing.T) {
 	got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
 	if err == nil || probes != 2 || got.State != "" || got.Jobs != nil {
 		t.Fatalf("access loss during pagination masked: %+v %v", got, err)
+	}
+}
+
+func TestRepositoryVisibilityAloneDoesNotProveActionsAccess(t *testing.T) {
+	for _, status := range []int{401, 403, 404, 429, 500} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			fetch := func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+				if path == "repositories/100" {
+					return 200, []byte(`{"id":100,"full_name":"owner/repo"}`), nil
+				}
+				if path == "repos/owner/repo/actions/runs" {
+					return status, nil, nil
+				}
+				return 404, nil, nil
+			}
+			got, err := ResolveREST(context.Background(), fixture, "https://api.github.com/", fetch, observed)
+			if err == nil || got.State != "" || got.Jobs != nil {
+				t.Fatalf("masked access became absence: %+v %v", got, err)
+			}
+		})
 	}
 }

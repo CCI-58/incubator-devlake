@@ -107,3 +107,57 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	require.Nil(t, neverComplete.CompleteAt)
 	require.Empty(t, neverComplete.Jobs)
 }
+
+func TestReprobeBudgetMysqlSharedAcrossRestartsAndRequests(t *testing.T) {
+	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("isolated MySQL not configured")
+	}
+	database, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	raw, err := database.DB()
+	require.NoError(t, err)
+	defer raw.Close()
+	var name string
+	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
+	require.Equal(t, "lake_sourcecontrol_test", name)
+	require.NoError(t, database.Migrator().DropTable(&ReprobeBudget{}, &ReprobeRequestUsage{}))
+	require.NoError(t, database.AutoMigrate(&ReprobeBudget{}, &ReprobeRequestUsage{}))
+	db := dalgorm.NewDalgorm(database)
+	for i := 0; i < 100; i++ {
+		ok, err := ReserveProbe(db, 52, "request-a", 5000)
+		require.Nil(t, err)
+		require.True(t, ok)
+	}
+	// A new DAL models restart. The same durable request has no fresh allowance.
+	restarted := dalgorm.NewDalgorm(database)
+	ok, e := ReserveProbe(restarted, 52, "request-a", 5000)
+	require.Nil(t, e)
+	require.False(t, ok)
+	for i := 0; i < 100; i++ {
+		ok, e = ReserveProbe(restarted, 52, "request-b", 5000)
+		require.Nil(t, e)
+		require.True(t, ok)
+	}
+	for i := 0; i < 50; i++ {
+		ok, e = ReserveProbe(restarted, 52, "request-c", 5000)
+		require.Nil(t, e)
+		require.True(t, ok)
+	}
+	ok, e = ReserveProbe(restarted, 52, "request-c", 5000)
+	require.Nil(t, e)
+	require.False(t, ok, "shared 5 percent limit exceeded")
+	ok, e = ReserveProbe(restarted, 52, "ui-recheck", 10000)
+	require.Nil(t, e)
+	require.False(t, ok, "UI retry or limit increase must not reset the window")
+	ok, e = ReserveProbe(restarted, 53, "request-independent", 5000)
+	require.Nil(t, e)
+	require.True(t, ok, "unrelated connection must retain its budget")
+	require.NoError(t, database.Exec("UPDATE _tool_github_reprobe_budgets SET started_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 2 HOUR) WHERE connection=52").Error)
+	ok, e = ReserveProbe(restarted, 52, "request-c", 5000)
+	require.Nil(t, e)
+	require.True(t, ok)
+	ok, e = ReserveProbe(restarted, 52, "request-a", 5000)
+	require.Nil(t, e)
+	require.False(t, ok, "hour rollover must not reset collection limit")
+}
