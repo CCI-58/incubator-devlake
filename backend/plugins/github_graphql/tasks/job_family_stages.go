@@ -88,8 +88,9 @@ var ExtractRunsMeta = familyStage(githubTasks.ExtractRunsMeta, ExtractRuns)
 var ConvertRunsMeta = familyStage(githubTasks.ConvertRunsMeta, ConvertRuns)
 var ConvertJobsMeta = familyStage(githubTasks.ConvertJobsMeta, ConvertJobs)
 
-// Last in the GraphQL task: known source gaps must not prevent unrelated entity
-// conversions, but must prevent task/pipeline success and downstream DORA work.
+// FinalizeGithubRunFamiliesMeta runs last in the GraphQL task. Known source gaps
+// must not prevent unrelated conversions, but must prevent task/pipeline success
+// and downstream DORA work.
 var FinalizeGithubRunFamiliesMeta = plugin.SubTaskMeta{
 	Name: "Finalize GitHub run families", EntryPoint: FinalizeGithubRunFamilies,
 	EnabledByDefault: false, ForceRunOnResume: true,
