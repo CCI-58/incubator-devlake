@@ -370,3 +370,43 @@ func TestResumableRESTRejectsChangedRunAndFailedProgressSave(t *testing.T) {
 		t.Fatal("changed run reused old pages", got, err)
 	}
 }
+
+func TestRunPublicationHashIgnoresEnvelopeMetadataButNotPublishedFields(t *testing.T) {
+	base := `{"id":11,"run_attempt":2,"check_suite_id":22,"check_suite_node_id":"suite22","status":"completed","head_sha":"abc","updated_at":"2026-12-14T00:00:00Z","repository":{"id":100,"full_name":"owner/repo","stargazers_count":1}}`
+	var envelope map[string]interface{}
+	if err := json.Unmarshal([]byte(base), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	envelope["repository"].(map[string]interface{})["stargazers_count"] = 2
+	envelope["repository"].(map[string]interface{})["pushed_at"] = "2026-12-15T00:00:00Z"
+	reordered, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := runPublicationHash([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := runPublicationHash(reordered)
+	if err != nil || same != original {
+		t.Fatalf("unrelated repository metadata invalidated run: %v", err)
+	}
+	for _, field := range []string{"head_sha", "status", "display_title", "updated_at"} {
+		var changed map[string]interface{}
+		if err := json.Unmarshal([]byte(base), &changed); err != nil {
+			t.Fatal(err)
+		}
+		changed[field] = "changed"
+		if field == "updated_at" {
+			changed[field] = "2026-12-15T00:00:00Z"
+		}
+		body, err := json.Marshal(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, err := runPublicationHash(body)
+		if err != nil || hash == original {
+			t.Fatalf("published field %s change ignored: %v", field, err)
+		}
+	}
+}

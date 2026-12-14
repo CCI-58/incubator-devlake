@@ -21,7 +21,6 @@ limitations under the License.
 package jobsnapshot
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -30,6 +29,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/apache/incubator-devlake/core/models/common"
+	githubModels "github.com/apache/incubator-devlake/plugins/github/models"
 )
 
 type Identity struct {
@@ -228,11 +230,10 @@ func resolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 		if r.ID != identity.Run || r.Attempt != identity.Attempt || r.Suite != identity.Suite || r.SuiteNode != identity.SuiteNode || r.Repository.ID != identity.RepositoryID || !strings.EqualFold(r.Repository.FullName, identity.Repository) {
 			return false, fmt.Errorf("GitHub run identity changed")
 		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, body); err != nil {
+		hash, err := runPublicationHash(body)
+		if err != nil {
 			return false, err
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256(compact.Bytes()))
 		if runHash != "" && runHash != hash {
 			return false, fmt.Errorf("GitHub run changed during Jobs collection")
 		}
@@ -355,4 +356,23 @@ func checkID(base *url.URL, repo, raw string) (int64, error) {
 		return 0, fmt.Errorf("invalid Check Run ID")
 	}
 	return id, nil
+}
+
+// Compare the source fields actually persisted and converted, not the whole
+// REST envelope. Repository stars/push metadata or JSON object key order can
+// change independently of this workflow and must not restart a long Jobs scan.
+// Repository identity is separately verified on each parent response above.
+func runPublicationHash(body []byte) (string, error) {
+	var run githubModels.GithubRun
+	if json.Unmarshal(body, &run) != nil {
+		return "", fmt.Errorf("invalid GitHub run response")
+	}
+	run.NoPKModel = common.NoPKModel{}
+	run.ConnectionId, run.RepoId = 0, 0
+	run.Type, run.Environment = "", "" // derived from the owning task's frozen configuration
+	canonical, err := json.Marshal(run)
+	if err != nil {
+		return "", fmt.Errorf("invalid GitHub run publication fields")
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(canonical)), nil
 }
