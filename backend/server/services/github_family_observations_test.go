@@ -21,6 +21,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	contextimpl "github.com/apache/incubator-devlake/impls/context"
+	"github.com/apache/incubator-devlake/impls/dalgorm"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -99,4 +104,95 @@ func TestReceiptGithubObservationRejectsUnboundReadBeforeDatabase(t *testing.T) 
 	_, err := ReadGithubFamilyObservations("invalid", "invalid", 0)
 	require.Error(t, err)
 	require.Equal(t, 400, err.GetType().GetHttpCode())
+}
+
+type githubObservationScopeFixture struct {
+	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
+	Instance     string
+	Request      string
+	Task         uint64
+	Generation   uint64
+}
+
+func (githubObservationScopeFixture) TableName() string { return githubSnapshotScopeTable }
+
+func TestReceiptGithubObservationReadMysql(t *testing.T) {
+	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("isolated MySQL not configured")
+	}
+	dalgorm.Init("isolated-collection-test-secret")
+	g, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	raw, err := g.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+	var database string
+	require.NoError(t, g.Raw("SELECT DATABASE()").Scan(&database).Error)
+	require.Equal(t, "lake_sourcecontrol_test", database)
+	old, oldRes := db, basicRes
+	db = dalgorm.NewDalgorm(g)
+	basicRes = contextimpl.NewDefaultBasicRes(nil, nil, db)
+	t.Cleanup(func() { db, basicRes = old, oldRes })
+	tables := []interface{}{&models.Pipeline{}, &models.DbPipelineLabel{}, &models.Task{}, &models.Subtask{}, &collectionReceiptRow{}, &collectionInstance{}, &githubfamilies.Observation{}, &githubObservationScopeFixture{}}
+	require.NoError(t, g.Migrator().DropTable(tables...))
+	require.NoError(t, g.AutoMigrate(tables...))
+	t.Cleanup(func() {
+		require.NoError(t, g.Migrator().DropTable(&githubObservationScopeFixture{}, &githubfamilies.Observation{}))
+	})
+	stamp := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	finished := stamp.Add(time.Hour)
+	instance, request := "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	require.NoError(t, g.Create(&collectionInstance{ID: 1, Instance: instance}).Error)
+	require.NoError(t, g.Create(&collectionReceiptRow{Request: request, Blueprint: 159, Pipeline: 10}).Error)
+	pipeline := models.Pipeline{BlueprintId: 159, Status: models.TASK_COMPLETED, TotalTasks: 26, FinishedAt: &finished}
+	pipeline.ID, pipeline.CreatedAt, pipeline.FullSync = 10, stamp, true
+	require.NoError(t, g.Create(&pipeline).Error)
+	for id := uint64(1); id <= 26; id++ {
+		task := models.Task{Plugin: "github_graphql", PipelineId: 10, PipelineRow: 1, PipelineCol: int(id), Status: models.TASK_COMPLETED, FinishedAt: &finished,
+			Subtasks: githubfamilies.RequiredStages(), Options: map[string]interface{}{"connectionId": 1, "githubId": id, githubfamilies.Option: 1}}
+		task.ID, task.CreatedAt = id, stamp
+		require.NoError(t, g.Create(&task).Error)
+		for _, name := range task.Subtasks {
+			require.NoError(t, g.Create(&models.Subtask{TaskID: id, Name: name, BeganAt: &stamp, FinishedAt: &finished}).Error)
+		}
+		options, e := json.Marshal(task.Options)
+		require.NoError(t, e)
+		p := githubfamilies.ObservationPayload{Version: 1, Instance: instance, Request: request, Pipeline: 10, Task: id, Connection: 1, RepositoryID: int64(id), Generation: 7,
+			OptionsHash: fmt.Sprintf("%x", sha256.Sum256(options)), FullSync: true, From: time.Unix(0, 0).UTC(), Until: stamp, ListingDigest: strings.Repeat("a", 64), Listed: 2, Selected: 2, PlannedSubtasks: task.Subtasks}
+		payload, e := json.Marshal(p)
+		require.NoError(t, e)
+		require.NoError(t, g.Create(&githubfamilies.Observation{Task: id, Instance: instance, Request: request, Pipeline: 10, Connection: 1, RepositoryID: int64(id), Generation: 7,
+			Payload: string(payload), Hash: fmt.Sprintf("%x", sha256.Sum256(payload)), RecordedAt: stamp.Add(time.Minute)}).Error)
+		require.NoError(t, g.Create(&githubObservationScopeFixture{Connection: 1, RepositoryID: int64(id), Instance: instance, Request: request, Task: id, Generation: 7}).Error)
+	}
+	receiptPipelineWriters[10] = true
+	_, readErr := ReadGithubFamilyObservations(instance, request, 0)
+	delete(receiptPipelineWriters, 10)
+	require.Error(t, readErr, "active writer must prevent observation read")
+	first, readErr := ReadGithubFamilyObservations(instance, request, 0)
+	require.NoError(t, readErr)
+	require.True(t, first.Receipt.Ended)
+	require.True(t, first.Receipt.Succeeded)
+	require.Len(t, first.Items, 25)
+	require.Equal(t, uint64(25), first.NextTask)
+	require.True(t, first.Items[0].GenerationCurrent)
+	last, readErr := ReadGithubFamilyObservations(instance, request, first.NextTask)
+	require.NoError(t, readErr)
+	require.Len(t, last.Items, 1)
+	require.Equal(t, uint64(26), last.Items[0].Task)
+	require.Zero(t, last.NextTask)
+	require.NoError(t, g.Model(&githubObservationScopeFixture{}).Where("repository_id=?", 26).Update("generation", 8).Error)
+	stale, readErr := ReadGithubFamilyObservations(instance, request, 25)
+	require.NoError(t, readErr)
+	require.False(t, stale.Items[0].GenerationCurrent)
+	require.Equal(t, last.Items[0].Payload, stale.Items[0].Payload, "current scope cannot rewrite historical observation")
+	require.NoError(t, g.Model(&collectionReceiptRow{}).Where("request=?", request).Update("cancel_requested", true).Error)
+	_, readErr = ReadGithubFamilyObservations(instance, request, 0)
+	require.Error(t, readErr)
+	require.NoError(t, g.Model(&collectionReceiptRow{}).Where("request=?", request).Update("cancel_requested", false).Error)
+	require.NoError(t, g.Model(&githubfamilies.Observation{}).Where("task=?", 26).Update("hash", strings.Repeat("0", 64)).Error)
+	_, readErr = ReadGithubFamilyObservations(instance, request, 25)
+	require.Error(t, readErr, "corruption must not return partial evidence")
 }
