@@ -56,4 +56,67 @@ func registerGithubFamilyObservations(router *gin.Engine, control *sourcecontrol
 		}
 		ctx.JSON(http.StatusOK, page)
 	})
+	allowed := func(ctx *gin.Context) bool {
+		if control == nil || !control.Authorized(ctx.GetHeader(controlKeyHeader)) {
+			ctx.AbortWithStatus(http.StatusForbidden)
+			return false
+		}
+		if !ready() {
+			ctx.AbortWithStatus(http.StatusServiceUnavailable)
+			return false
+		}
+		return true
+	}
+	router.GET("/cci/collection-requests/:request/github-gaps", func(ctx *gin.Context) {
+		if !allowed(ctx) {
+			return
+		}
+		parse := func(key string) (uint64, error) {
+			raw := ctx.DefaultQuery(key, "0")
+			return strconv.ParseUint(raw, 10, 63)
+		}
+		task, e1 := parse("task")
+		run, e2 := parse("afterRun")
+		attempt, e3 := parse("afterAttempt")
+		if e1 != nil || e2 != nil || e3 != nil || attempt > 2147483647 {
+			ctx.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		page, err := services.ReadGithubFamilyGaps(ctx.Query("instance"), ctx.Param("request"), task, int64(run), int(attempt))
+		if err != nil {
+			status := err.GetType().GetHttpCode()
+			if status < 400 || status >= 500 {
+				status = http.StatusServiceUnavailable
+			}
+			ctx.AbortWithStatus(status)
+			return
+		}
+		ctx.JSON(http.StatusOK, page)
+	})
+	router.POST("/cci/collection-requests/:request/github-recheck", func(ctx *gin.Context) {
+		if !allowed(ctx) {
+			return
+		}
+		var body struct {
+			Instance string `json:"instance"`
+			Task     uint64 `json:"task"`
+			Run      int64  `json:"run"`
+			Attempt  int    `json:"attempt"`
+		}
+		ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, 1024)
+		if ctx.ShouldBindJSON(&body) != nil {
+			ctx.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		if err := services.RecheckGithubFamilyGap(body.Instance, ctx.Param("request"), body.Task, body.Run, body.Attempt); err != nil {
+			status := err.GetType().GetHttpCode()
+			if status < 400 || status >= 500 {
+				status = http.StatusServiceUnavailable
+			}
+			ctx.AbortWithStatus(status)
+			return
+		}
+		ctx.Status(http.StatusNoContent)
+	})
+
 }
