@@ -140,7 +140,7 @@ func eventNames(events []models.CollectionObservation) []string {
 func TestJournalExecutionComesFromRunnerAndReturnsCopiedPeriod(t *testing.T) {
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	original := from
-	ctx := subContext{task: taskContext{policy: &models.SyncPolicy{FullSync: true, TimeAfter: &from}}}
+	ctx := subContext{task: taskContext{policy: &models.SyncPolicy{TriggerSyncPolicy: models.TriggerSyncPolicy{FullSync: true}, TimeAfter: &from}}}
 	_, ok := CurrentExecution(ctx)
 	require.False(t, ok, "unobserved direct task has no durable identity")
 	err := Run(ctx, 7, 11, func(observed plugin.SubTaskContext) errors.Error {

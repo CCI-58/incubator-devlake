@@ -57,8 +57,10 @@ func (familyTestContext) GetConfig(key string) string {
 	return ""
 }
 
-func (familyTestContext) GetName() string              { return "github_graphql" }
-func (familyTestContext) SyncPolicy() *core.SyncPolicy { return &core.SyncPolicy{FullSync: true} }
+func (familyTestContext) GetName() string { return "github_graphql" }
+func (familyTestContext) SyncPolicy() *core.SyncPolicy {
+	return &core.SyncPolicy{TriggerSyncPolicy: core.TriggerSyncPolicy{FullSync: true}}
+}
 
 type familySubContext struct{ plugin.SubTaskContext }
 
