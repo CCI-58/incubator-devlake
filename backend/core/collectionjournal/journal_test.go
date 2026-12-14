@@ -136,3 +136,28 @@ func eventNames(events []models.CollectionObservation) []string {
 	}
 	return names
 }
+
+func TestJournalExecutionComesFromRunnerAndReturnsCopiedPeriod(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	original := from
+	ctx := subContext{task: taskContext{policy: &models.SyncPolicy{FullSync: true, TimeAfter: &from}}}
+	_, ok := CurrentExecution(ctx)
+	require.False(t, ok, "unobserved direct task has no durable identity")
+	err := Run(ctx, 7, 11, func(observed plugin.SubTaskContext) errors.Error {
+		identity, ok := CurrentExecution(observed)
+		require.True(t, ok)
+		require.EqualValues(t, 7, identity.Pipeline)
+		require.EqualValues(t, 11, identity.Task)
+		require.NotEmpty(t, identity.Attempt)
+		require.Equal(t, "github", identity.Plugin)
+		require.Equal(t, "collect PRs", identity.Subtask)
+		require.True(t, identity.FullSync)
+		require.Equal(t, original, *identity.RequestedSince)
+		*identity.RequestedSince = original.Add(time.Hour)
+		next, ok := CurrentExecution(observed)
+		require.True(t, ok)
+		require.Equal(t, original, *next.RequestedSince, "caller cannot mutate runner observation")
+		return nil
+	}, func(*models.CollectionObservation) errors.Error { return nil })
+	require.Nil(t, err)
+}

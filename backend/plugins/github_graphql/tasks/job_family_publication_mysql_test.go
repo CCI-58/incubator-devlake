@@ -28,7 +28,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/dal"
+	coreerrors "github.com/apache/incubator-devlake/core/errors"
 	core "github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/models/common"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/devops"
@@ -54,6 +56,15 @@ func (familyTestContext) GetConfig(key string) string {
 	}
 	return ""
 }
+
+func (familyTestContext) GetName() string              { return "github_graphql" }
+func (familyTestContext) SyncPolicy() *core.SyncPolicy { return &core.SyncPolicy{FullSync: true} }
+
+type familySubContext struct{ plugin.SubTaskContext }
+
+func (familySubContext) GetName() string                 { return "Collect Workflow Runs" }
+func (familySubContext) GetContext() context.Context     { return context.Background() }
+func (familySubContext) TaskContext() plugin.TaskContext { return familyTestContext{} }
 
 type familyPluginFixture struct{}
 
@@ -106,7 +117,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	repo := models.GithubRepo{GithubId: 100, FullName: "owner/repo"}
 	repo.ConnectionId = 1
 	require.Nil(t, db.Create(&repo))
-	options := map[string]interface{}{"connectionId": 1, "githubId": 100}
+	options := map[string]interface{}{"connectionId": 1, "githubId": 100, "pipelineId": 999, "taskId": 999}
 	hash, err := jobsnapshot.OptionsHash(options)
 	require.NoError(t, err)
 	require.Nil(t, db.Create(&core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}))
@@ -148,8 +159,18 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	connection.Endpoint = endpoint
 	require.Nil(t, db.UpdateAllColumn(&connection))
 	lease.Principal = jobsnapshot.PrincipalHash(connection.Endpoint, connection.Token)
-	owned, leaseErr := jobsnapshot.AcquireScope(context.Background(), db, lease)
-	require.Nil(t, leaseErr)
+	_, ownerErr := jobsnapshot.AcquireTaskScope(familySubContext{}, db, 1, 100, lease.Principal)
+	require.NotNil(t, ownerErr, "public options cannot replace runner-issued identity")
+	var owned jobsnapshot.Lease
+	journalErr := collectionjournal.Run(familySubContext{}, 10, 20, func(ctx plugin.SubTaskContext) coreerrors.Error {
+		var acquireErr coreerrors.Error
+		owned, acquireErr = jobsnapshot.AcquireTaskScope(ctx, db, 1, 100, lease.Principal)
+		return acquireErr
+	}, func(*core.CollectionObservation) coreerrors.Error { return nil })
+	require.Nil(t, journalErr)
+	require.EqualValues(t, 10, owned.Pipeline)
+	require.EqualValues(t, 20, owned.Task)
+	require.Equal(t, hash, owned.OptionsHash)
 	lease = owned
 	httpClient := server.Client()
 	httpClient.Transport = helper.GraphqlMetadataTransport{Base: httpClient.Transport}
