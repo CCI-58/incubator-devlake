@@ -18,8 +18,10 @@ limitations under the License.
 package jobsnapshot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"sort"
 	"time"
 
 	"github.com/apache/incubator-devlake/core/dal"
@@ -56,6 +58,10 @@ func (Record) TableName() string { return "_tool_github_job_snapshots" }
 // It must neither commit the transaction nor publish outside it. It is never
 // called on absence. Unknown legacy data is not promoted to complete evidence.
 type Publish func(dal.Transaction, Snapshot) errors.Error
+
+// Private signal: the enclosing transaction (including its ownership revision)
+// rolls back; SaveOwned returns the already-current lease without republishing.
+var alreadyPublished = errors.Default.New("GitHub family already published by this task")
 
 // save is also exercised directly by the storage regression tests. Runtime
 // publication must use SaveOwned to validate the existing collection receipt.
@@ -98,6 +104,12 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 		current.Pipeline > pipeline || current.Pipeline == pipeline && current.Task > task || current.ObservedAt.After(snapshot.ObservedAt) {
 		return errors.Default.New("Jobs snapshot ownership or identity changed")
 	}
+	if snapshot.State == Complete && snapshot.principal != "" && current.State == string(Complete) && current.CompletePipeline == pipeline && current.CompleteTask == task {
+		if samePublishedFamily(current, snapshot) {
+			return alreadyPublished
+		}
+		return errors.Default.New("GitHub family changed after publication by the same task")
+	}
 	// The numeric repository key is stable across rename/transfer.
 	current.Repository = identity.Repository
 	current.Pipeline, current.Task = pipeline, task
@@ -128,4 +140,30 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 		return errors.Convert(ctx.Err())
 	}
 	return tx.Commit()
+}
+
+func samePublishedFamily(current Record, next Snapshot) bool {
+	if !bytes.Equal(current.RunBody, next.Run) {
+		before, err := runPublicationHash(current.RunBody)
+		if err != nil {
+			return false
+		}
+		after, err := runPublicationHash(next.Run)
+		if err != nil || before != after {
+			return false
+		}
+	}
+	var previous []Job
+	if json.Unmarshal(current.Jobs, &previous) != nil || previous == nil {
+		return false
+	}
+	candidate := append([]Job{}, next.Jobs...)
+	sort.Slice(previous, func(i, j int) bool { return previous[i].CheckRunID < previous[j].CheckRunID })
+	sort.Slice(candidate, func(i, j int) bool { return candidate[i].CheckRunID < candidate[j].CheckRunID })
+	before, err := json.Marshal(previous)
+	if err != nil {
+		return false
+	}
+	after, err := json.Marshal(candidate)
+	return err == nil && bytes.Equal(before, after)
 }

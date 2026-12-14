@@ -192,6 +192,14 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	var domain devops.CICDTask
 	require.Nil(t, db.First(&domain))
 	require.Equal(t, "github:GithubJob:1:1:101", domain.Id)
+	previousRevision := publication.Lease.Generation
+	outcome, err = publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, 1, outcome.Complete)
+	require.Equal(t, previousRevision, publication.Lease.Generation, "same task retry must not publish the family twice")
+	var repeated jobsnapshot.Record
+	require.Nil(t, db.First(&repeated))
+	require.Equal(t, original, repeated, "retry must preserve original successful timestamp and generation")
 	missing.Store(true)
 	outcome, err = publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(time.Hour))
 	require.NoError(t, err)

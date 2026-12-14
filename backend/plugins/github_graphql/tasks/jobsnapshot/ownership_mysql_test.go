@@ -98,7 +98,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	// Seed the known union before upstream enumeration. A disappeared legacy
 	// run and a checkpoint-only run must survive an empty/new listing.
 	require.Nil(t, db.Create(&githubModels.GithubRun{ConnectionId: 52, RepoId: 100, ID: 7, RunAttempt: 1, Status: "completed"}))
-	require.Nil(t, db.Create(&Record{Connection: 52, RepositoryID: 100, Run: 8, Attempt: 1, State: string(SourceUnavailable)}))
+	require.Nil(t, db.Create(&Record{Connection: 52, RepositoryID: 100, Run: 8, Attempt: 1, State: string(SourceUnavailable), ObservedAt: observed}))
 	listingCalls := 0
 	brokenFetch := listingFetch(t, func(context.Context, string, url.Values) (int, []byte, error) {
 		listingCalls++
@@ -143,6 +143,18 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	current, err := SaveOwned(context.Background(), db, snapshot, owned, publish)
 	require.Nil(t, err)
 	require.EqualValues(t, 1, current.Generation)
+	replayed, replayErr := SaveOwned(context.Background(), db, snapshot, current, func(dal.Transaction, Snapshot) errors.Error {
+		t.Fatal("same-task replay must not invoke the publisher again")
+		return nil
+	})
+	require.Nil(t, replayErr)
+	require.Equal(t, current, replayed)
+	changedPayload := snapshot
+	changedPayload.Jobs = append([]Job{}, snapshot.Jobs...)
+	changedPayload.Jobs[0].Name = "changed after publication"
+	_, replayErr = SaveOwned(context.Background(), db, changedPayload, current, publish)
+	require.NotNil(t, replayErr, "a fixed task cannot silently replace its already published family")
+
 	require.NotNil(t, DiscardRESTProgress(context.Background(), db, owned, fixture), "stale owner must not erase a candidate")
 	require.Nil(t, DiscardRESTProgress(context.Background(), db, current, fixture))
 	empty, progressErr := LoadRESTProgress(context.Background(), db, current, fixture)

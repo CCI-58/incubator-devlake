@@ -231,6 +231,9 @@ func SaveOwned(ctx context.Context, db dal.Dal, snapshot Snapshot, lease Lease, 
 		}
 		return tx.UpdateAllColumn(scope)
 	}, ctx)
+	if err == alreadyPublished {
+		return lease, nil
+	}
 	if err != nil {
 		return lease, err
 	}
