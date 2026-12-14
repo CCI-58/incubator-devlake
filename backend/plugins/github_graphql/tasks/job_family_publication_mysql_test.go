@@ -264,11 +264,11 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	runStage := func(entry plugin.SubTaskEntryPoint) coreerrors.Error {
 		return collectionjournal.Run(familySubContext{}, 10, 20, entry, func(*core.CollectionObservation) coreerrors.Error { return nil })
 	}
-	require.Nil(t, runStage(driver.CollectRuns))
+	require.NoError(t, runStage(driver.CollectRuns))
 	require.True(t, driver.work.Sealed)
 	require.EqualValues(t, 1, driver.work.Count)
-	require.Nil(t, runStage(driver.CollectJobs))
-	require.Nil(t, runStage(driver.Finalize))
+	require.NoError(t, runStage(driver.CollectJobs))
+	require.NoError(t, runStage(driver.Finalize))
 	var frozen jobsnapshot.TaskObservation
 	require.Nil(t, db.First(&frozen))
 	require.NotEmpty(t, frozen.Hash)
@@ -277,7 +277,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	var retained jobsnapshot.Record
 	require.Nil(t, db.First(&retained))
 	restarted := makeDriver()
-	require.Nil(t, runStage(restarted.Finalize))
+	require.NoError(t, runStage(restarted.Finalize))
 	var frozenReplay jobsnapshot.TaskObservation
 	require.Nil(t, db.First(&frozenReplay))
 	require.Equal(t, frozen, frozenReplay)
@@ -288,7 +288,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	// keeping the healthy family's rows. No fabricated API identity is used.
 	require.Nil(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))
 	incomplete := makeDriver()
-	require.Nil(t, runStage(incomplete.CollectJobs))
+	require.NoError(t, runStage(incomplete.CollectJobs))
 	require.NotNil(t, runStage(incomplete.Finalize))
 	require.EqualValues(t, 1, incomplete.incomplete)
 	require.Nil(t, db.First(&frozenReplay))
