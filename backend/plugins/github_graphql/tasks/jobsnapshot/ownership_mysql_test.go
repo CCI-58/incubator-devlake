@@ -20,6 +20,7 @@ package jobsnapshot
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	var databaseName string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
 	require.Equal(t, "lake_sourcecontrol_test", databaseName)
-	tables := []interface{}{&Record{}, &ScopeFence{}, &RESTCandidate{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	tables := []interface{}{&Record{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, query := range []string{
@@ -94,6 +95,45 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	progress := RESTProgress{Identity: fixture, Endpoint: "https://api.github.com/", NextPage: 2, Expected: 2, Jobs: []Job{j}, RunHash: strings.Repeat("a", 64)}
 	progress.Identity.Repository = "owner/renamed" // canonical name learned before budget exhaustion
 	require.Nil(t, SaveRESTProgress(context.Background(), db, owned, progress))
+	// Seed the known union before upstream enumeration. A disappeared legacy
+	// run and a checkpoint-only run must survive an empty/new listing.
+	require.Nil(t, db.Create(&githubModels.GithubRun{ConnectionId: 52, RepoId: 100, ID: 7, RunAttempt: 1, Status: "completed"}))
+	require.Nil(t, db.Create(&Record{Connection: 52, RepositoryID: 100, Run: 8, Attempt: 1, State: string(SourceUnavailable)}))
+	listingCalls := 0
+	brokenFetch := listingFetch(t, func(context.Context, string, url.Values) (int, []byte, error) {
+		listingCalls++
+		return 503, []byte(`{}`), nil
+	})
+	_, listingErr := CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), brokenFetch)
+	require.Error(t, listingErr)
+	_, readErr := ReadRunWorkset(context.Background(), db, owned, 0, 10)
+	require.NotNil(t, readErr, "failed enumeration cannot become coverage")
+	var stagedIDs []int64
+	require.Nil(t, db.Pluck("run_id", &stagedIDs, dal.From(&RunWorkItem{}), dal.Orderby("run_id ASC")))
+	require.Equal(t, []int64{7, 8, 11}, stagedIDs, "known tool, gap and checkpoint-only IDs are retained before HTTP")
+	goodFetch := listingFetch(t, func(context.Context, string, url.Values) (int, []byte, error) {
+		listingCalls++
+		return 200, listingPage(t, 1, []json.RawMessage{listingRow(t, 9, listingStart, "completed")}), nil
+	})
+	work, listingErr := CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), goodFetch)
+	require.NoError(t, listingErr)
+	require.True(t, work.Sealed)
+	require.EqualValues(t, 1, work.Count, "only newly listed rows count as enumeration")
+	items, readErr := ReadRunWorkset(context.Background(), dalgorm.NewDalgorm(database), owned, 0, 10)
+	require.Nil(t, readErr)
+	require.Len(t, items, 4)
+	require.EqualValues(t, 7, items[0].RunID)
+	require.False(t, items[0].Listed, "missing is retained, not confirmed complete or deleted")
+	require.EqualValues(t, 9, items[2].RunID)
+	require.True(t, items[2].Listed)
+	require.NotEmpty(t, items[2].RunBody)
+	_, listingErr = CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), goodFetch)
+	require.NoError(t, listingErr)
+	require.Equal(t, 2, listingCalls, "sealed same-task enumeration is idempotent")
+	_, listingErr = CollectRunWorkset(context.Background(), db, owned, listingStart.Add(-time.Second), listingStart.Add(time.Second), goodFetch)
+	require.Error(t, listingErr, "same-task interval cannot change")
+	require.Nil(t, db.Delete(&Record{}, dal.Where("run=?", 8)))
+
 	resumed, progressErr := LoadRESTProgress(context.Background(), dalgorm.NewDalgorm(database), owned, fixture)
 	require.Nil(t, progressErr)
 	require.Equal(t, progress, resumed)

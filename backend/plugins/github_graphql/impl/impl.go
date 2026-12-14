@@ -80,6 +80,8 @@ func (p GithubGraphql) GetTablesInfo() []dal.Tabler {
 	return []dal.Tabler{
 		&models.GithubDeployment{},
 		&jobsnapshot.Record{},
+		&jobsnapshot.RunWorkset{},
+		&jobsnapshot.RunWorkItem{},
 		&jobsnapshot.ScopeFence{},
 		&jobsnapshot.RESTCandidate{},
 		&jobsnapshot.ReprobeBudget{},
