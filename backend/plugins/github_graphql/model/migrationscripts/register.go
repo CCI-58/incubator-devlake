@@ -27,5 +27,6 @@ func All() []plugin.MigrationScript {
 		new(flushRawData),
 		new(addJobSnapshots),
 		new(addReprobeQueue),
+		new(addReprobeListing),
 	}
 }

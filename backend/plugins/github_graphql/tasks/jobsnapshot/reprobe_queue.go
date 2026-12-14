@@ -32,6 +32,7 @@ type ProbeTarget struct {
 	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
 	Run          int64  `gorm:"primaryKey;autoIncrement:false"`
 	Attempt      int
+	LastListed   *bool
 	PriorityAt   time.Time `gorm:"index"`
 	NextProbe    time.Time
 }
@@ -68,6 +69,9 @@ func QueueProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, next 
 }
 
 func CompleteProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity) errors.Error {
+	if !id.valid() || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID {
+		return errors.BadInput.New("invalid reprobe cleanup target")
+	}
 	tx := db.Begin()
 	defer func() { _ = tx.Rollback() }()
 	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
@@ -133,4 +137,36 @@ func ReserveTargetProbe(db dal.Dal, lease Lease, id Identity, hourlyLimit int, s
 		return false, errors.BadInput.New("invalid target reservation")
 	}
 	return reserveProbe(db, lease.Connection, lease.Request, hourlyLimit, &id, started)
+}
+
+// ObserveProbeListing detects a genuine absent-to-listed transition. A target
+// remaining in every list does not get an extra probe every collection.
+func ObserveProbeListing(ctx context.Context, db dal.Dal, lease Lease, id Identity, listed bool, at time.Time) (bool, errors.Error) {
+	if !id.valid() || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID || at.IsZero() {
+		return false, errors.BadInput.New("invalid reprobe listing target")
+	}
+	tx := db.Begin()
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
+		return false, err
+	}
+	var row ProbeTarget
+	if err := tx.First(&row, probeWhere(id), dal.Lock(true, false)); err != nil {
+		return false, err
+	}
+	appeared := listed && (row.LastListed == nil || !*row.LastListed)
+	row.LastListed = &listed
+	if appeared {
+		row.NextProbe = at.UTC().Truncate(time.Millisecond)
+		if err := tx.UpdateColumn(&Record{}, "next_probe", row.NextProbe, probeWhere(id), dal.Where("attempt=? AND state=?", id.Attempt, string(SourceUnavailable))); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.UpdateAllColumn(&row); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return appeared, nil
 }

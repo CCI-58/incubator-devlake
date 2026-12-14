@@ -225,6 +225,9 @@ func GithubFamilyCapability() int {
 			return 0
 		}
 	}
+	if !db.HasColumn("_tool_github_reprobe_budgets", "cursor_repository") || !db.HasColumn("_tool_github_reprobe_targets", "last_listed") {
+		return 0
+	}
 	return 1
 }
 

@@ -100,6 +100,14 @@ func CollectRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until
 	if count != listing.Count {
 		return RunWorkset{}, errors.Default.New("GitHub staged listing count changed")
 	}
+	// Period changes may deselect an interrupted target with no remaining gap
+	// or candidate. Remove only its scheduling row so it cannot block FIFO.
+	// Unresolved snapshots/checkpoints were explicitly retained in the union.
+	if tx.HasTable(&ProbeTarget{}) {
+		if err := tx.Delete(&ProbeTarget{}, worksetWhere(lease), dal.Where(`NOT EXISTS (SELECT 1 FROM _tool_github_run_work_items w WHERE w.connection=_tool_github_reprobe_targets.connection AND w.repository_id=_tool_github_reprobe_targets.repository_id AND w.run_id=_tool_github_reprobe_targets.run AND w.selected=true)`)); err != nil {
+			return RunWorkset{}, err
+		}
+	}
 	unknown, err := countUndatedRuns(tx, lease)
 	if err != nil {
 		return RunWorkset{}, err

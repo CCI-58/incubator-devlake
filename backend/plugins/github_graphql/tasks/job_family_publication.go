@@ -84,7 +84,7 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 		}
 		outcome.Complete++
 	}
-	err = p.resolveFallback(ctx, families, observed, &outcome)
+	err = p.resolveFallback(ctx, families, observed, true, &outcome)
 	return outcome, err
 }
 
@@ -96,7 +96,7 @@ func (p *FamilyPublication) PublishMissing(ctx context.Context, id jobsnapshot.I
 		return outcome, fmt.Errorf("GitHub missing run crosses scope")
 	}
 	families := []FamilyResult{{NeedsREST: true, Snapshot: jobsnapshot.Snapshot{Identity: id}}}
-	err := p.resolveFallback(ctx, families, observed, &outcome)
+	err := p.resolveFallback(ctx, families, observed, false, &outcome)
 	return outcome, err
 }
 
@@ -110,7 +110,7 @@ func (p *FamilyPublication) fallbackFetch(id jobsnapshot.Identity) (jobsnapshot.
 	})
 }
 
-func (p *FamilyPublication) resolveFallback(ctx context.Context, families []FamilyResult, observed time.Time, outcome *FamilyBatchOutcome) error {
+func (p *FamilyPublication) resolveFallback(ctx context.Context, families []FamilyResult, observed time.Time, listed bool, outcome *FamilyBatchOutcome) error {
 	for _, family := range families {
 		if !family.NeedsREST {
 			continue
@@ -128,7 +128,11 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 		if err := jobsnapshot.QueueProbe(ctx, p.DB, p.Lease, id, next); err != nil {
 			return err
 		}
-		if readErr == nil && prior.State == string(jobsnapshot.SourceUnavailable) && prior.Principal == p.Lease.Principal && !prior.GapSchedule.Due(observed) {
+		appeared, listingErr := jobsnapshot.ObserveProbeListing(ctx, p.DB, p.Lease, id, listed, observed)
+		if listingErr != nil {
+			return listingErr
+		}
+		if !appeared && readErr == nil && prior.State == string(jobsnapshot.SourceUnavailable) && prior.Principal == p.Lease.Principal && !prior.GapSchedule.Due(observed) {
 			outcome.Deferred = append(outcome.Deferred, id)
 			continue
 		}

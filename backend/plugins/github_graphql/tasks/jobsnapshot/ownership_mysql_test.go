@@ -51,7 +51,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	var databaseName string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
 	require.Equal(t, "lake_sourcecontrol_test", databaseName)
-	tables := []interface{}{&Record{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	tables := []interface{}{&Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, query := range []string{
@@ -95,6 +95,16 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.NoError(t, database.Exec("INSERT INTO _devlake_cci_collection_receipts VALUES('22222222-2222-4222-8222-222222222222',159,10,false)").Error)
 	owned, err := AcquireScope(context.Background(), db, lease)
 	require.Nil(t, err)
+	require.Nil(t, QueueProbe(context.Background(), db, owned, fixture, observed.Add(7*24*time.Hour)))
+	appeared, probeErr := ObserveProbeListing(context.Background(), db, owned, fixture, false, observed)
+	require.Nil(t, probeErr)
+	require.False(t, appeared)
+	appeared, probeErr = ObserveProbeListing(context.Background(), dalgorm.NewDalgorm(database), owned, fixture, true, observed)
+	require.Nil(t, probeErr)
+	require.True(t, appeared, "reappearance survives process restart")
+	appeared, probeErr = ObserveProbeListing(context.Background(), db, owned, fixture, true, observed.Add(time.Hour))
+	require.Nil(t, probeErr)
+	require.False(t, appeared, "continuous listing does not bypass seven-day scheduling")
 	j := job(1)
 	j.CheckRunID = 1001
 	j.Steps = json.RawMessage(`[]`)
