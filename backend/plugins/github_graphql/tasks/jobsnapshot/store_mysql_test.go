@@ -72,6 +72,7 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	original := read()
 	absent := Snapshot{Identity: fixture, State: SourceUnavailable, ObservedAt: observed.Add(time.Hour), generation: 18}
 	require.Nil(t, saveStorageFixture(db, absent, 11, 21, func(dal.Transaction, Snapshot) errors.Error { t.Fatal("absence invoked publisher"); return nil }))
+	require.NoError(t, database.Model(&Record{}).Where("run=?", fixture.Run).Updates(map[string]interface{}{"persistent": true, "unavailable_count": 3, "last_request": "old-request"}).Error)
 	missing := read()
 	require.Equal(t, string(SourceUnavailable), missing.State)
 	require.Equal(t, original.Jobs, missing.Jobs)
@@ -94,6 +95,7 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	require.Nil(t, saveStorageFixture(restarted, complete, 12, 22, publish))
 	require.Equal(t, string(Complete), read().State)
 	require.Equal(t, uint64(12), read().CompletePipeline)
+	require.Equal(t, GapSchedule{}, read().GapSchedule, "complete recovery must persist false, zero and null schedule fields")
 	// Late completion from an older pipeline may not replace the recovered state.
 	require.NotNil(t, saveStorageFixture(restarted, absent, 11, 21, publish))
 	require.Equal(t, string(Complete), read().State)
@@ -245,22 +247,13 @@ func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
 	ok, e = reserveProbe(restarted, 52, "next", 320, &a, &started)
 	require.Nil(t, e)
 	require.False(t, ok, "a new request must respect the expired identity target's older priority")
+	require.NoError(t, db.First(&window))
+	require.Zero(t, window.Used, "rollover must persist zero usage even when the first target is refused")
 	identity := a
 	identity.Run, identity.Attempt = 10, 0
 	identityStarted := false
 	ok, e = reserveProbe(restarted, 52, "next", 320, &identity, &identityStarted)
 	require.Nil(t, e)
-	if !ok {
-		var budgets []ReprobeBudget
-		var scopes []ProbeScopeBudget
-		var targets []ProbeTarget
-		var usages []ReprobeRequestUsage
-		require.NoError(t, db.All(&budgets))
-		require.NoError(t, db.All(&scopes))
-		require.NoError(t, db.All(&targets))
-		require.NoError(t, db.All(&usages))
-		t.Logf("synthetic fixture reservation target=%+v budget=%+v scopes=%+v targets=%+v usages=%+v", identity, budgets, scopes, targets, usages)
-	}
 	require.True(t, ok, "the expired identity target is eligible again in a different request")
 	require.False(t, started, "a refused target has not started consuming its turn")
 	ok, e = reserveProbe(restarted, 52, "next", 320, &a, &started)

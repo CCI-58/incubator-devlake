@@ -169,6 +169,11 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	_, listingErr = CollectRunWorkset(context.Background(), db, owned, listingStart.Add(-time.Second), listingStart.Add(time.Second), goodFetch)
 	require.Error(t, listingErr, "same-task interval cannot change")
 	require.Nil(t, db.Delete(&Record{}, dal.Where("run=?", 8)))
+	require.Nil(t, db.UpdateColumn(&RunWorkItem{}, "candidate_created_at", before, worksetWhere(owned), dal.Where("run_id=?", 6)))
+	require.NoError(t, RefreshUnknownDates(context.Background(), db, owned))
+	var dated RunWorkset
+	require.NoError(t, db.First(&dated, worksetWhere(owned)))
+	require.Zero(t, dated.UnknownDateCount, "last recovered legacy date must persist a zero unknown count")
 
 	resumed, progressErr := LoadRESTProgress(context.Background(), dalgorm.NewDalgorm(database), owned, fixture)
 	require.Nil(t, progressErr)

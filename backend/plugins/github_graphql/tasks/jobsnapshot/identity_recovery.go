@@ -112,7 +112,7 @@ func prepareIdentityProbe(ctx context.Context, db dal.Dal, lease Lease, id Ident
 	}
 	row.Attempt = 0
 	row.Repository = id.Repository
-	if err := tx.UpdateAllColumn(&row); err != nil {
+	if err := tx.UpdateAllColumn(&row, dal.Select("*")); err != nil {
 		return false, err
 	}
 	due := !now.Before(row.NextProbe) && row.Missing.LastRequest != lease.Request
@@ -138,7 +138,7 @@ func deferIdentityProbe(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	}
 	row.Missing = next
 	row.NextProbe = *next.NextProbe
-	if err := tx.UpdateAllColumn(&row); err != nil {
+	if err := tx.UpdateAllColumn(&row, dal.Select("*")); err != nil {
 		return err
 	}
 	return tx.Commit()

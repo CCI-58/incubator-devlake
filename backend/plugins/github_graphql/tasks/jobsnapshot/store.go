@@ -144,7 +144,7 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 		current.CompleteAt = &stamp
 		current.CompletePipeline, current.CompleteTask = pipeline, task
 	}
-	if err := tx.UpdateAllColumn(&current); err != nil {
+	if err := tx.UpdateAllColumn(&current, dal.Select("*")); err != nil {
 		return err
 	}
 	if ctx != nil && ctx.Err() != nil {

@@ -359,6 +359,16 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.NoError(t, lookupErr)
 	require.False(t, known)
 	require.Equal(t, callsBefore, restCalls.Load(), "persistent target survives a restarted database adapter without HTTP")
+	// A different stored credential generation must not carry persistent=true
+	// or the previous request/count into the current principal's first probe.
+	require.NoError(t, database.Model(&jobsnapshot.ProbeTarget{}).Where("run=?", 999).Update("missing_principal", "previous-credential").Error)
+	_, known, lookupErr = jobsnapshot.RecoverRunIdentity(context.Background(), db, incomplete.publication.Lease, absent, endpoint, httpClient, time.Second, 5000)
+	require.NoError(t, lookupErr)
+	require.False(t, known)
+	unknown = jobsnapshot.ProbeTarget{}
+	require.NoError(t, db.First(&unknown, dal.Where("run=?", 999)))
+	require.False(t, unknown.Missing.Persistent)
+	require.Equal(t, 1, unknown.Missing.UnavailableCount)
 	require.Contains(t, incompleteObservation.Payload, `"unconfirmed":1`)
 	require.NotEqual(t, frozen.Hash, incompleteObservation.Hash)
 

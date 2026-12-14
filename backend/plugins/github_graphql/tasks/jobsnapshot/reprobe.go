@@ -172,9 +172,11 @@ func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 	} else if allowance < budget.Allowance {
 		budget.Allowance = allowance
 	}
+	// Select all fields explicitly: the DAL struct update otherwise skips zero
+	// Used/Allowance on rollover or quota reduction.
 	// Persist allocation even when this caller has no turn. Otherwise a refusal
 	// would roll back the new window and allow the next caller to redistribute it.
-	if err := tx.UpdateAllColumn(&budget); err != nil {
+	if err := tx.UpdateAllColumn(&budget, dal.Select("*")); err != nil {
 		return false, err
 	}
 	refused := func() (bool, errors.Error) { return false, tx.Commit() }
@@ -224,7 +226,7 @@ func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 	}
 	budget.Used++
 	usage.Used++
-	if err := tx.UpdateAllColumn(&budget); err != nil {
+	if err := tx.UpdateAllColumn(&budget, dal.Select("*")); err != nil {
 		return false, err
 	}
 	if err := tx.UpdateAllColumn(&usage); err != nil {

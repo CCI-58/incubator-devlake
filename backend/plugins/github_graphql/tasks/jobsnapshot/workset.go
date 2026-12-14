@@ -114,7 +114,7 @@ func CollectRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until
 	}
 	work.UnknownDateCount = unknown
 	work.Sealed, work.Count, work.Digest = true, listing.Count, listing.Digest
-	if err := tx.UpdateAllColumn(&work); err != nil {
+	if err := tx.UpdateAllColumn(&work, dal.Select("*")); err != nil {
 		return RunWorkset{}, err
 	}
 	if ctx.Err() != nil {
@@ -163,7 +163,7 @@ func beginRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until t
 		return RunWorkset{}, err
 	}
 	work.UnknownDateCount = unknown
-	if err := tx.UpdateAllColumn(&work); err != nil {
+	if err := tx.UpdateAllColumn(&work, dal.Select("*")); err != nil {
 		return RunWorkset{}, err
 	}
 	// Unresolved gaps and checkpoints retain their own bounded reprobe policy.
@@ -308,7 +308,7 @@ func RefreshUnknownDates(ctx context.Context, db dal.Dal, lease Lease) errors.Er
 		return err
 	}
 	work.UnknownDateCount = count
-	if err := tx.UpdateAllColumn(&work); err != nil {
+	if err := tx.UpdateAllColumn(&work, dal.Select("*")); err != nil {
 		return err
 	}
 	return tx.Commit()
