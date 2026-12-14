@@ -111,6 +111,7 @@ func validateGithubFamilyJournal(task models.Task, payload githubfamilies.Observ
 		}
 	}
 	latest := map[string]*invocation{}
+	latestStarts := map[string]int{}
 	for _, v := range attempts {
 		if v.start == nil {
 			return invalid()
@@ -125,10 +126,11 @@ func validateGithubFamilyJournal(task models.Task, payload githubfamilies.Observ
 		// Millisecond timestamps may tie across distinct retries. Do not invent an
 		// ordering from UUIDs when the latest invocation cannot be established.
 		if previous != nil && previous.start.RecordedAt.Equal(v.start.RecordedAt) {
-			return invalid()
+			latestStarts[v.start.Subtask]++
 		}
 		if previous == nil || previous.start.RecordedAt.Before(v.start.RecordedAt) {
 			latest[v.start.Subtask] = v
+			latestStarts[v.start.Subtask] = 1
 		}
 	}
 	result := make([]GithubFamilyStageExecution, 0, len(stages))
@@ -141,7 +143,7 @@ func validateGithubFamilyJournal(task models.Task, payload githubfamilies.Observ
 		seen[name] = true
 		stage, exists := actual[name]
 		v := latest[name]
-		if !exists || v == nil || v.finish == nil || v.start.RecordedAt.Before(*stage.BeganAt) || v.finish.RecordedAt.After(*stage.FinishedAt) {
+		if !exists || v == nil || latestStarts[name] != 1 || v.finish == nil || v.start.RecordedAt.Before(*stage.BeganAt) || v.finish.RecordedAt.After(*stage.FinishedAt) {
 			return invalid()
 		}
 		gap := incomplete && name == githubfamilies.Finalizer

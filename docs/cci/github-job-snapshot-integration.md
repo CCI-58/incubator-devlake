@@ -65,3 +65,5 @@ CCI #3975 / DevLake #17。起動受付・collectorの組込みを実装中。以
 `payload`は保存したJSONそのものを**文字列**で返す。受信側はUTF-8のSHA-256を`hash`と照合してからJSONとして解釈する。言語間のJSON再シリアライズでhashが変わるため、パース後のオブジェクトからhashを再計算しない。task/options/固定期間/receiptの対応も確認して返す。`generationCurrent`は読取時点の一致であり、計算開始時・公開時の再照合を代替しない。
 
 既知欠損の最終subtaskは通常の`SUBTASK_FAILED`に加えて、同じattemptの`SUBTASK_SOURCE_INCOMPLETE`を記録する。失敗は維持し、文字列一致だけで既知欠損と判定しない。両方の記録が必要であり、未知エラー・取消・記録失敗・未実行の下流処理を許可へ変えない。このAPIのみでは指標利用を許可せず、対応capabilityの宣言・CCIでの実journal/依存/版の照合は引き続き実装中。
+
+観測APIはさらに、実subtask行とappend-only journalを照合する。各予定stageで最新attemptの開始・終了イベントを求め、名前だけの成功、helperだけの成功、欠けた終端、重複・同時刻で順序不明の最新attempt、別task/期間、未知失敗を拒否する。未確認件数がある場合だけ、最後のfinalizerが失敗し、同attemptの型付き不足イベントを持つことを確認する。返す`execution`には各stageのattempt/start/end/不足イベントIDを含め、CCI側も予定stageの全件対応とID重複を検証する。これは当該taskの証拠であり、他task・下流・指標期間・CCI設定版の照合は別途必要である。

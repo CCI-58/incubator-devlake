@@ -110,3 +110,22 @@ func TestReceiptGithubFamilyJournalBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestReceiptGithubFamilyJournalIgnoresAmbiguousOlderStartsAfterVerifiedRetry(t *testing.T) {
+	task, p, stages, events := githubJournalFixture(false)
+	first := events[0]
+	for i := 0; i < 2; i++ {
+		older := first
+		older.ID, older.AttemptID = uuid.NewString(), uuid.NewString()
+		events = append(events, older)
+	}
+	events[0].RecordedAt = events[0].RecordedAt.Add(time.Second)
+	events[1].RecordedAt = events[1].RecordedAt.Add(time.Second)
+	// Map iteration order cannot decide whether the uniquely newest attempt is
+	// usable. Older crash attempts do not acquire a synthetic completion event.
+	for i := 0; i < 100; i++ {
+		proof, err := validateGithubFamilyJournal(task, p, stages, events)
+		require.NoError(t, err)
+		require.Equal(t, first.AttemptID, proof[0].Attempt)
+	}
+}
