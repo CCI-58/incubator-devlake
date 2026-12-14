@@ -84,7 +84,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	task := core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options}
 	require.Nil(t, db.Create(&pipeline))
 	require.Nil(t, db.Create(&task))
-	lease := Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 52, RepositoryID: 100, OptionsHash: hash, Principal: PrincipalHash(connection.Token)}
+	lease := Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 52, RepositoryID: 100, OptionsHash: hash, Principal: PrincipalHash(connection.Endpoint, connection.Token)}
 	owned, err := AcquireScope(context.Background(), db, lease)
 	require.Nil(t, err)
 	j := job(1)
@@ -92,6 +92,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	j.Steps = json.RawMessage(`[]`)
 	snapshot := Snapshot{Identity: fixture, State: Complete, Jobs: []Job{j}, ObservedAt: observed}
 	progress := RESTProgress{Identity: fixture, Endpoint: "https://api.github.com/", NextPage: 2, Expected: 2, Jobs: []Job{j}, RunHash: strings.Repeat("a", 64)}
+	progress.Identity.Repository = "owner/renamed" // canonical name learned before budget exhaustion
 	require.Nil(t, SaveRESTProgress(context.Background(), db, owned, progress))
 	resumed, progressErr := LoadRESTProgress(context.Background(), dalgorm.NewDalgorm(database), owned, fixture)
 	require.Nil(t, progressErr)
@@ -118,10 +119,19 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	_, err = SaveOwned(context.Background(), db, snapshot, current, publish)
 	require.NotNil(t, err, "source change must fence publication")
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_source_control SET held=false").Error)
+	connection.Endpoint = "https://changed.example/api/v3/"
+	require.Nil(t, db.UpdateAllColumn(&connection))
+	_, err = SaveOwned(context.Background(), db, snapshot, current, publish)
+	require.NotNil(t, err, "endpoint change with the same token must invalidate the lease")
+	connection.Endpoint = ""
 	connection.Token = "fixture-principal-b"
 	require.Nil(t, db.UpdateAllColumn(&connection))
 	_, err = SaveOwned(context.Background(), db, snapshot, current, publish)
 	require.NotNil(t, err, "credential change must invalidate the lease")
+	changed := current
+	changed.Principal = PrincipalHash(connection.Endpoint, connection.Token)
+	_, err = AcquireScope(context.Background(), db, changed)
+	require.NotNil(t, err, "same request cannot reacquire with a changed principal")
 	var saved publicationFixture
 	require.Nil(t, db.First(&saved))
 	require.Equal(t, observed.Format(time.RFC3339), saved.Value)

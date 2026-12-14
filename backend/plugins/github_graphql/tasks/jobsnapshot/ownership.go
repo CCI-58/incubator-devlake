@@ -152,16 +152,18 @@ func validateLease(ctx context.Context, tx dal.Transaction, lease Lease) errors.
 	if e := tx.First(&connection, dal.Where("id=?", lease.Connection), dal.Lock(true, false)); e != nil {
 		return e
 	}
-	if PrincipalHash(connection.Token) != lease.Principal {
-		return errors.Default.New("GitHub publication credential changed")
+	if PrincipalHash(connection.Endpoint, connection.Token) != lease.Principal {
+		return errors.Default.New("GitHub publication endpoint or credential changed")
 	}
 	return nil
 }
 
-// PrincipalHash identifies the exact first token used by the GraphQL client.
+// PrincipalHash binds the exact first token used by GraphQL to its API endpoint.
+// Numeric repository/run IDs are not globally unique across GitHub installations.
 // The plaintext token never enters scope records, error strings, or UI evidence.
-func PrincipalHash(token string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Split(token, ",")[0])))
+func PrincipalHash(endpoint, token string) string {
+	raw, _ := json.Marshal([]string{endpoint, strings.Split(token, ",")[0]})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 // AcquireScope only replaces a former owner after its pipeline has terminated.
@@ -192,7 +194,7 @@ func AcquireScope(ctx context.Context, db dal.Dal, lease Lease) (Lease, errors.E
 			return Lease{}, errors.Default.New("GitHub scope still has an active writer")
 		}
 	}
-	if scope.Request == lease.Request && scope.Task == lease.Task && scope.OptionsHash != lease.OptionsHash {
+	if scope.Request == lease.Request && scope.Task == lease.Task && (scope.OptionsHash != lease.OptionsHash || scope.Principal != lease.Principal || scope.Instance != lease.Instance) {
 		return Lease{}, errors.Default.New("GitHub resumed scope configuration changed")
 	}
 	scope.Instance, scope.Request, scope.Pipeline, scope.Task, scope.OptionsHash, scope.Principal = lease.Instance, lease.Request, lease.Pipeline, lease.Task, lease.OptionsHash, lease.Principal

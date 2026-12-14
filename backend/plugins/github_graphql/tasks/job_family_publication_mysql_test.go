@@ -1,0 +1,193 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package tasks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/apache/incubator-devlake/core/dal"
+	core "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/models/common"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/devops"
+	"github.com/apache/incubator-devlake/core/plugin"
+	helper "github.com/apache/incubator-devlake/helpers/pluginhelper/api"
+	"github.com/apache/incubator-devlake/impls/dalgorm"
+	"github.com/apache/incubator-devlake/impls/logruslog"
+	"github.com/apache/incubator-devlake/plugins/github/models"
+	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
+	"github.com/apache/incubator-devlake/plugins/github_graphql/tasks/jobsnapshot"
+	"github.com/merico-dev/graphql"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+type familyTestContext struct{ plugin.TaskContext }
+
+func (familyTestContext) GetContext() context.Context { return context.Background() }
+func (familyTestContext) GetConfig(key string) string {
+	if key == "API_RETRY" {
+		return "1"
+	}
+	return ""
+}
+
+type familyPluginFixture struct{}
+
+func (familyPluginFixture) Name() string        { return "github" }
+func (familyPluginFixture) Description() string { return "test GitHub family publication" }
+func (familyPluginFixture) RootPkgPath() string {
+	return "github.com/apache/incubator-devlake/plugins/github"
+}
+
+func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testing.T) {
+	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("isolated MySQL not configured")
+	}
+	dalgorm.Init("isolated-family-publication-test-secret")
+	database, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	raw, err := database.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+	var name string
+	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
+	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
+	tables := []interface{}{&jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	require.NoError(t, database.Migrator().DropTable(tables...))
+	require.NoError(t, database.AutoMigrate(tables...))
+	for _, sql := range []string{
+		"DROP TABLE IF EXISTS _devlake_cci_source_control",
+		"CREATE TABLE _devlake_cci_source_control(id BIGINT PRIMARY KEY,held BOOLEAN,blueprints TEXT)",
+		"INSERT INTO _devlake_cci_source_control VALUES(1,false,'[]')",
+		"DROP TABLE IF EXISTS _devlake_cci_collection_instance",
+		"CREATE TABLE _devlake_cci_collection_instance(id BIGINT PRIMARY KEY,instance VARCHAR(36))",
+		"INSERT INTO _devlake_cci_collection_instance VALUES(1,'11111111-1111-4111-8111-111111111111')",
+		"DROP TABLE IF EXISTS _devlake_cci_collection_receipts",
+		"CREATE TABLE _devlake_cci_collection_receipts(request VARCHAR(36) PRIMARY KEY,blueprint BIGINT,pipeline BIGINT,cancel_requested BOOLEAN)",
+		"INSERT INTO _devlake_cci_collection_receipts VALUES('22222222-2222-4222-8222-222222222222',159,10,false)",
+	} {
+		require.NoError(t, database.Exec(sql).Error)
+	}
+	t.Cleanup(func() {
+		for _, table := range []string{"_devlake_cci_source_control", "_devlake_cci_collection_instance", "_devlake_cci_collection_receipts"} {
+			require.NoError(t, database.Migrator().DropTable(table))
+		}
+	})
+	require.Nil(t, plugin.RegisterPlugin("github", familyPluginFixture{}))
+	db := dalgorm.NewDalgorm(database)
+	connection := models.GithubConnection{}
+	connection.ID, connection.Token = 1, "family-test-principal"
+	require.Nil(t, db.Create(&connection))
+	repo := models.GithubRepo{GithubId: 100, FullName: "owner/repo"}
+	repo.ConnectionId = 1
+	require.Nil(t, db.Create(&repo))
+	options := map[string]interface{}{"connectionId": 1, "githubId": 100}
+	hash, err := jobsnapshot.OptionsHash(options)
+	require.NoError(t, err)
+	require.Nil(t, db.Create(&core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}))
+	require.Nil(t, db.Create(&core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options}))
+	lease := jobsnapshot.Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 1, RepositoryID: 100, OptionsHash: hash}
+
+	input, _ := familyFixture(t, 1, 1)
+	var missing atomic.Bool
+	var restCalls atomic.Int32
+	endpoint := ""
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/graphql" {
+			_, _ = w.Write([]byte(`{"data":{"node__0":null,"rateLimit":{"cost":1}},"errors":[{"type":"NOT_FOUND","path":["node__0"],"message":"target unavailable"}]}`))
+			return
+		}
+		restCalls.Add(1)
+		switch r.URL.Path {
+		case "/repositories/100":
+			_, _ = w.Write([]byte(`{"id":100,"full_name":"owner/repo"}`))
+		case "/repos/owner/repo/actions/runs":
+			_, _ = w.Write([]byte(`{"total_count":1,"workflow_runs":[]}`))
+		case "/repos/owner/repo/actions/runs/1/attempts/2":
+			if missing.Load() {
+				w.WriteHeader(404)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":1,"run_attempt":2,"check_suite_id":1001,"check_suite_node_id":"suite-1","status":"completed","conclusion":"success","created_at":"2026-12-14T00:00:00Z","updated_at":"2026-12-14T00:00:00Z","run_started_at":"2026-12-14T00:00:00Z","head_sha":"commit-a","repository":{"id":100,"full_name":"owner/repo"}}`))
+		case "/repos/owner/repo/actions/runs/1/attempts/2/jobs":
+			payload, _ := json.Marshal(map[string]interface{}{"total_count": 1, "jobs": []map[string]interface{}{{"id": 7, "run_id": 1, "run_attempt": 2, "check_run_url": "https://" + r.Host + "/repos/owner/repo/check-runs/101", "name": "deploy", "status": "completed", "conclusion": "success", "started_at": familyTime, "completed_at": familyTime, "steps": []interface{}{}}}})
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(500)
+			_, _ = fmt.Fprint(w, "unexpected test endpoint")
+		}
+	}))
+	defer server.Close()
+	endpoint = server.URL
+	connection.Endpoint = endpoint
+	require.Nil(t, db.UpdateAllColumn(&connection))
+	lease.Principal = jobsnapshot.PrincipalHash(connection.Endpoint, connection.Token)
+	owned, leaseErr := jobsnapshot.AcquireScope(context.Background(), db, lease)
+	require.Nil(t, leaseErr)
+	lease = owned
+	httpClient := server.Client()
+	httpClient.Transport = helper.GraphqlMetadataTransport{Base: httpClient.Transport}
+	graph, graphErr := helper.CreateAsyncGraphqlClient(familyTestContext{}, graphql.NewClient(endpoint+"/graphql", httpClient), logruslog.Global, nil)
+	require.Nil(t, graphErr)
+	defer graph.Release()
+	publication := &FamilyPublication{DB: db, Lease: lease, Data: &githubTasks.GithubTaskData{Options: &githubTasks.GithubOptions{ConnectionId: 1, GithubId: 100}, RegexEnricher: helper.NewRegexEnricher(), GraphqlClient: graph}, Origin: common.RawDataOrigin{RawDataTable: "_raw_github_snapshot_candidates", RawDataParams: "connection1/repo100"}, RESTEndpoint: endpoint, RESTClient: httpClient, RESTTimeout: time.Second, RESTLimit: 5000}
+	outcome, err := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime)
+	require.NoError(t, err)
+	require.Equal(t, 1, outcome.Complete)
+	require.Empty(t, outcome.Unavailable)
+	var original jobsnapshot.Record
+	require.Nil(t, db.First(&original))
+	var job models.GithubJob
+	require.Nil(t, db.First(&job))
+	require.Equal(t, 101, job.ID)
+	var domain devops.CICDTask
+	require.Nil(t, db.First(&domain))
+	require.Equal(t, "github:GithubJob:1:1:101", domain.Id)
+	missing.Store(true)
+	outcome, err = publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(time.Hour))
+	require.NoError(t, err)
+	require.Zero(t, outcome.Complete)
+	require.Len(t, outcome.Unavailable, 1)
+	var after jobsnapshot.Record
+	require.Nil(t, db.First(&after))
+	require.Equal(t, original.Jobs, after.Jobs)
+	require.Equal(t, original.CompleteAt, after.CompleteAt)
+	generation := publication.Lease.Generation
+	calls := restCalls.Load()
+	publication.RESTLimit = 0
+	outcome, err = publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(2*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, outcome.Deferred, 1)
+	require.Empty(t, outcome.Unavailable)
+	require.Equal(t, calls, restCalls.Load(), "exhausted budget must send no HTTP")
+	require.Equal(t, generation, publication.Lease.Generation, "deferred is not a new observation or publication")
+	count, countErr := db.Count(dal.From(&devops.CICDTask{}))
+	require.Nil(t, countErr)
+	require.EqualValues(t, 1, count)
+}

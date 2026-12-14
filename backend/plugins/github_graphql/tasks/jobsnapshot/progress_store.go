@@ -89,7 +89,7 @@ func LoadRESTProgress(ctx context.Context, db dal.Dal, lease Lease, id Identity)
 		return empty, tx.Commit()
 	}
 	var progress RESTProgress
-	if len(row.Payload) > 16*1024*1024 || json.Unmarshal(row.Payload, &progress) != nil || progress.Identity != id {
+	if len(row.Payload) > 16*1024*1024 || json.Unmarshal(row.Payload, &progress) != nil || !sameRESTTarget(progress.Identity, id) {
 		return empty, errors.Default.New("GitHub REST candidate identity invalid")
 	}
 	return progress, nil
@@ -111,4 +111,15 @@ func DiscardRESTProgress(ctx context.Context, db dal.Dal, lease Lease, id Identi
 		return err
 	}
 	return tx.Commit()
+}
+
+// Repository spelling is resolved again from its stable ID before any page is
+// resumed. A canonical rename captured in a checkpoint need not equal the old
+// spelling still stored in CCI's connection options.
+func sameRESTTarget(a, b Identity) bool {
+	if !a.valid() || !b.valid() {
+		return false
+	}
+	a.Repository, b.Repository = "", ""
+	return a == b
 }
