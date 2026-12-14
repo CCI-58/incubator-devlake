@@ -65,6 +65,10 @@ type Snapshot struct {
 type Fetch func(context.Context, string, url.Values) (int, []byte, error)
 
 type Job struct {
+	// Source is empty for REST (including snapshots written before this field).
+	// GraphQL has no Actions job ID or per-job runAttempt; do not invent them.
+	Source      string          `json:"source,omitempty"`
+	NodeID      string          `json:"node_id,omitempty"`
 	ID          int64           `json:"id"`
 	RunID       int64           `json:"run_id"`
 	RunAttempt  int             `json:"run_attempt"`

@@ -61,16 +61,14 @@ func PublishRunFamily(tx dal.Transaction, snapshot Snapshot, data *githubTasks.G
 	}
 	rows := []interface{}{&run}
 	rows = append(rows, domainRows...)
-	ids, checks := map[int64]bool{}, map[int64]bool{}
+	if err := ValidateJobs(snapshot.Identity, snapshot.Jobs); err != nil {
+		return errors.BadInput.New(err.Error())
+	}
 	for _, job := range snapshot.Jobs {
-		if job.ID <= 0 || job.CheckRunID <= 0 || job.RunID != snapshot.Identity.Run || job.RunAttempt != snapshot.Identity.Attempt || ids[job.ID] || checks[job.CheckRunID] {
-			return errors.BadInput.New("invalid GitHub run family job")
-		}
-		ids[job.ID], checks[job.CheckRunID] = true, true
 		// GraphQL uses CheckRun databaseId, not Actions Job ID, in both tool PK
 		// and domain ID. Reusing REST job.id here would duplicate historic tasks.
 		row := &models.GithubJob{ConnectionId: run.ConnectionId, RepoId: run.RepoId, ID: int(job.CheckRunID), RunID: run.ID,
-			HTMLURL: job.HTMLURL, Name: job.Name, Status: strings.ToUpper(job.Status), Conclusion: strings.ToUpper(job.Conclusion),
+			NodeID: job.NodeID, HTMLURL: job.HTMLURL, Name: job.Name, Status: strings.ToUpper(job.Status), Conclusion: strings.ToUpper(job.Conclusion),
 			StartedAt: job.StartedAt, CompletedAt: job.CompletedAt, Steps: []byte(job.Steps), CheckRunURL: job.CheckRunURL,
 			Type:        data.RegexEnricher.ReturnNameIfMatched(devops.DEPLOYMENT, job.Name),
 			Environment: data.RegexEnricher.ReturnNameIfOmittedOrMatched(devops.PRODUCTION, job.Name)}

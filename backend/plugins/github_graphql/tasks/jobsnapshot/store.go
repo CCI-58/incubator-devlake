@@ -74,13 +74,8 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 		if err != nil || len(payload) > 16*1024*1024 {
 			return errors.BadInput.New("Jobs snapshot exceeds publication limit")
 		}
-		ids := map[int64]bool{}
-		checks := map[int64]bool{}
-		for _, job := range snapshot.Jobs {
-			if job.ID <= 0 || job.CheckRunID <= 0 || job.RunID != identity.Run || job.RunAttempt != identity.Attempt || ids[job.ID] || checks[job.CheckRunID] {
-				return errors.BadInput.New("invalid Jobs snapshot identity")
-			}
-			ids[job.ID], checks[job.CheckRunID] = true, true
+		if err := ValidateJobs(identity, snapshot.Jobs); err != nil {
+			return errors.BadInput.New(err.Error())
 		}
 	}
 	tx := db.Begin()
