@@ -35,7 +35,7 @@ func snapshotPlan(version int, repository int64) models.PipelinePlan {
 	subtasks := githubfamilies.RequiredStages()[:6]
 	if version != 0 {
 		options[githubSnapshotOption] = version
-		subtasks = append(subtasks, githubSnapshotFinalizer)
+		subtasks = append(subtasks, githubfamilies.Finalizer)
 	}
 	return models.PipelinePlan{{&models.PipelineTask{Plugin: "github_graphql", Options: options, Subtasks: subtasks}}}
 }

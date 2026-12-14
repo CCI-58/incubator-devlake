@@ -30,7 +30,6 @@ import (
 
 const githubSnapshotScopeTable = "_tool_github_snapshot_scopes"
 const githubSnapshotOption = githubfamilies.Option
-const githubSnapshotFinalizer = githubfamilies.Finalizer
 
 // This is a projection of the plugin-owned migration, not another scope table.
 // A reservation survives request failure: reverting to legacy purges is unsafe.

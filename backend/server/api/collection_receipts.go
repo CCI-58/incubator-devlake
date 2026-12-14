@@ -26,6 +26,7 @@ import (
 
 func registerCollectionReceipts(router *gin.Engine, control *sourcecontrol.Control, ready func() bool) {
 	registerPeriodRequests(router, control, ready)
+	registerGithubFamilyObservations(router, control, ready)
 	router.GET("/cci/collection-requests/capabilities", func(ctx *gin.Context) {
 		if control == nil || !control.Authorized(ctx.GetHeader(controlKeyHeader)) {
 			ctx.AbortWithStatus(http.StatusForbidden)

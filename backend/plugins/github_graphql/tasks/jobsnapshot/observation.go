@@ -27,50 +27,14 @@ import (
 	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	core "github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/plugin"
 )
 
-// TaskObservation freezes the collector's outcome. It is NOT terminal pipeline
-// or metric coverage proof: the consumer must additionally verify receipt/task
-// termination, writer drain, journal success, configuration and scope generation.
-// Payloads are run/Jobs metadata only; raw Jobs and credentials are not copied.
-type TaskObservation struct {
-	Task         uint64 `gorm:"primaryKey;autoIncrement:false"`
-	Instance     string `gorm:"type:varchar(36)"`
-	Request      string `gorm:"type:varchar(36);index"`
-	Pipeline     uint64
-	Connection   uint64
-	RepositoryID int64
-	Generation   uint64
-	Payload      string `gorm:"type:longtext"`
-	Hash         string `gorm:"type:varchar(64)"`
-	RecordedAt   time.Time
-}
-
-func (TaskObservation) TableName() string { return "_tool_github_family_observations" }
-
-type taskObservationPayload struct {
-	Version          int        `json:"version"`
-	Instance         string     `json:"instance"`
-	Request          string     `json:"request"`
-	Pipeline         uint64     `json:"pipeline"`
-	Task             uint64     `json:"task"`
-	Connection       uint64     `json:"connection"`
-	RepositoryID     int64      `json:"repositoryId"`
-	OptionsHash      string     `json:"optionsHash"`
-	Generation       uint64     `json:"generation"`
-	FullSync         bool       `json:"fullSync"`
-	RequestedSince   *time.Time `json:"requestedSince"`
-	From             time.Time  `json:"from"`
-	Until            time.Time  `json:"until"`
-	ListingDigest    string     `json:"listingDigest"`
-	Listed           int64      `json:"listed"`
-	Selected         int64      `json:"selected"`
-	UnknownDateCount int64      `json:"unknownDateCount"`
-	Unconfirmed      int64      `json:"unconfirmed"`
-	PlannedSubtasks  []string   `json:"plannedSubtasks"`
-}
+// TaskObservation retains the plugin's existing table and public Go name.
+type TaskObservation = githubfamilies.Observation
+type taskObservationPayload = githubfamilies.ObservationPayload
 
 // FreezeTaskObservation is called only after all selected run families have
 // been processed. A resume can read the identical outcome, never overwrite it.
