@@ -69,7 +69,9 @@ func (s GapSchedule) ObserveUnavailable(principal, request string, at time.Time)
 		next := now.Add(7 * 24 * time.Hour)
 		s.NextProbe = &next
 	} else {
-		s.NextProbe = &now
+		// Yield to other targets for one shared budget window after a failed probe.
+		next := now.Add(time.Hour)
+		s.NextProbe = &next
 	}
 	return s, nil
 }

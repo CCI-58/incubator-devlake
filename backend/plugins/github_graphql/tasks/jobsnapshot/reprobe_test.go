@@ -26,6 +26,8 @@ import (
 func TestPersistentMissingIsNotSuccessAndDoesNotCountSameRequest(t *testing.T) {
 	s, err := (GapSchedule{}).ObserveUnavailable("credential-generation-a", "request-a", observed)
 	require.NoError(t, err)
+	require.False(t, s.Due(observed))
+	require.True(t, s.Due(observed.Add(time.Hour)))
 	repeated, err := s.ObserveUnavailable("credential-generation-a", "request-a", observed.Add(time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, s, repeated)

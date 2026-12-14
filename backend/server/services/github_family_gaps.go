@@ -22,6 +22,7 @@ import (
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/githubfamilies"
+	"sort"
 	"time"
 )
 
@@ -86,6 +87,17 @@ func ReadGithubFamilyGaps(instance, request string, task uint64, afterRun int64,
 	if err := db.All(&rows, dal.From(githubGapTable), dal.Where("connection=? AND repository_id=? AND state=? AND (run>? OR (run=? AND attempt>?))", p.Connection, p.RepositoryID, "SOURCE_UNAVAILABLE", afterRun, afterRun, afterAttempt), latestGithubGap(), dal.Orderby("run ASC,attempt ASC"), dal.Limit(101)); err != nil {
 		return empty, err
 	}
+	var unknown []GithubFamilyGap
+	if err := db.All(&unknown, dal.From("_tool_github_reprobe_targets"), dal.Select("run,attempt,repository,missing_last_unavailable AS observed_at,NULL AS complete_at,next_probe,missing_persistent AS persistent"), identityGapWhere(p.Connection, p.RepositoryID), dal.Where("run>? OR (run=? AND attempt>?)", afterRun, afterRun, afterAttempt), dal.Orderby("run ASC,attempt ASC"), dal.Limit(101)); err != nil {
+		return empty, err
+	}
+	rows = append(rows, unknown...)
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Run == rows[j].Run {
+			return rows[i].Attempt < rows[j].Attempt
+		}
+		return rows[i].Run < rows[j].Run
+	})
 	result := GithubGapPage{Protocol: 1, Instance: instance, Request: request, Pipeline: p.Pipeline, Task: p.Task, From: p.From, Until: p.Until, UnknownDateCount: p.UnknownDateCount, Items: rows}
 	if len(rows) > 100 {
 		result.Items = rows[:100]
@@ -121,7 +133,7 @@ func ReadGithubFamilyGaps(instance, request string, task uint64, afterRun int64,
 // Recheck only advances scheduling; it neither clears a gap nor starts a native
 // pipeline. CCI must enqueue through its normal authorized receipt retry path.
 func RecheckGithubFamilyGap(instance, request string, task uint64, run int64, attempt int) errors.Error {
-	if task == 0 || run <= 0 || attempt <= 0 {
+	if task == 0 || run <= 0 || attempt < 0 {
 		return errors.BadInput.New("invalid GitHub recheck target")
 	}
 	p, err := currentGithubGapTask(instance, request, task)
@@ -149,6 +161,17 @@ func RecheckGithubFamilyGap(instance, request string, task uint64, run int64, at
 	if scope.Instance != instance || scope.Request != request || scope.Task != task || scope.Generation != p.Generation {
 		return errors.HttpStatus(409).New("GitHub recheck generation changed")
 	}
+	if attempt == 0 {
+		where := identityGapWhere(p.Connection, p.RepositoryID)
+		var target GithubFamilyGap
+		if err := tx.First(&target, dal.From("_tool_github_reprobe_targets"), dal.Select("run,attempt"), where, dal.Where("run=?", run), dal.Lock(true, false)); err != nil {
+			return err
+		}
+		if err := tx.UpdateColumn("_tool_github_reprobe_targets", "next_probe", time.Unix(0, 0).UTC(), where, dal.Where("run=?", run)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	var target GithubFamilyGap
 	where := dal.Where("connection=? AND repository_id=? AND run=? AND attempt=? AND state=?", p.Connection, p.RepositoryID, run, attempt, "SOURCE_UNAVAILABLE")
 	if err := tx.First(&target, dal.From(githubGapTable), where, latestGithubGap(), dal.Lock(true, false)); err != nil {
@@ -164,4 +187,10 @@ func RecheckGithubFamilyGap(instance, request string, task uint64, run int64, at
 
 func latestGithubGap() dal.Clause {
 	return dal.Where("NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots newer WHERE newer.connection=_tool_github_job_snapshots.connection AND newer.repository_id=_tool_github_job_snapshots.repository_id AND newer.run=_tool_github_job_snapshots.run AND newer.attempt>_tool_github_job_snapshots.attempt)")
+}
+
+// Attempt zero is an unresolved identity, not an invented attempt or a snapshot.
+func identityGapWhere(connection uint64, repository int64) dal.Clause {
+	return dal.Where(`connection=? AND repository_id=? AND attempt=0 AND missing_last_unavailable IS NOT NULL
+ AND EXISTS (SELECT 1 FROM _tool_github_run_work_items w WHERE w.connection=_tool_github_reprobe_targets.connection AND w.repository_id=_tool_github_reprobe_targets.repository_id AND w.run_id=_tool_github_reprobe_targets.run AND w.selected=true)`, connection, repository)
 }

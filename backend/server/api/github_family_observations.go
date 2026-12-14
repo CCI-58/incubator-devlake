@@ -101,14 +101,14 @@ func registerGithubFamilyObservations(router *gin.Engine, control *sourcecontrol
 			Instance string `json:"instance"`
 			Task     uint64 `json:"task"`
 			Run      int64  `json:"run"`
-			Attempt  int    `json:"attempt"`
+			Attempt  *int   `json:"attempt"`
 		}
 		ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, 1024)
-		if ctx.ShouldBindJSON(&body) != nil {
+		if ctx.ShouldBindJSON(&body) != nil || body.Attempt == nil {
 			ctx.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		if err := services.RecheckGithubFamilyGap(body.Instance, ctx.Param("request"), body.Task, body.Run, body.Attempt); err != nil {
+		if err := services.RecheckGithubFamilyGap(body.Instance, ctx.Param("request"), body.Task, body.Run, *body.Attempt); err != nil {
 			status := err.GetType().GetHttpCode()
 			if status < 400 || status >= 500 {
 				status = http.StatusServiceUnavailable

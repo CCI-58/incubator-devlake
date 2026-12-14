@@ -28,5 +28,6 @@ func All() []plugin.MigrationScript {
 		new(addJobSnapshots),
 		new(addReprobeQueue),
 		new(addReprobeListing),
+		new(addIdentityGap),
 	}
 }

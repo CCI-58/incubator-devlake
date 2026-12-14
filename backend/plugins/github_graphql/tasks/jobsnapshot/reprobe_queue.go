@@ -32,6 +32,8 @@ type ProbeTarget struct {
 	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
 	Run          int64  `gorm:"primaryKey;autoIncrement:false"`
 	Attempt      int
+	Repository   string      `gorm:"type:varchar(255)"`
+	Missing      GapSchedule `gorm:"embedded;embeddedPrefix:missing_"`
 	LastListed   *bool
 	PriorityAt   time.Time `gorm:"index"`
 	NextProbe    time.Time

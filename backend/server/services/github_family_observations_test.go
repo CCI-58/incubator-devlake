@@ -175,6 +175,14 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 	require.NoError(t, g.Exec("DROP TABLE IF EXISTS _tool_github_job_snapshots").Error)
 	require.NoError(t, g.Exec("CREATE TABLE _tool_github_job_snapshots (connection BIGINT,repository_id BIGINT,run BIGINT,attempt INT,repository VARCHAR(255),state VARCHAR(40),observed_at DATETIME(3),complete_at DATETIME(3),next_probe DATETIME(3),persistent BOOLEAN,PRIMARY KEY(connection,repository_id,run,attempt))").Error)
 	t.Cleanup(func() { require.NoError(t, g.Exec("DROP TABLE IF EXISTS _tool_github_job_snapshots").Error) })
+	for _, name := range []string{"_tool_github_reprobe_targets", "_tool_github_run_work_items"} {
+		require.NoError(t, g.Exec("DROP TABLE IF EXISTS "+name).Error)
+	}
+	require.NoError(t, g.Exec("CREATE TABLE _tool_github_reprobe_targets(connection BIGINT,repository_id BIGINT,run BIGINT,attempt INT,repository VARCHAR(255),missing_last_unavailable DATETIME(3),next_probe DATETIME(3),missing_persistent BOOLEAN)").Error)
+	require.NoError(t, g.Exec("CREATE TABLE _tool_github_run_work_items(connection BIGINT,repository_id BIGINT,run_id BIGINT,selected BOOLEAN)").Error)
+	t.Cleanup(func() {
+		require.NoError(t, g.Exec("DROP TABLE IF EXISTS _tool_github_reprobe_targets,_tool_github_run_work_items").Error)
+	})
 	for run := 1; run <= 101; run++ {
 		require.NoError(t, g.Exec("INSERT INTO _tool_github_job_snapshots VALUES(1,1,?,1,'owner/repo','SOURCE_UNAVAILABLE',?,?,?,true)", run, stamp, stamp, finished).Error)
 	}
@@ -197,6 +205,22 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 	require.NoError(t, g.Model(&githubObservationScopeFixture{}).Where("repository_id=1").Update("generation", 8).Error)
 	require.Error(t, RecheckGithubFamilyGap(instance, request, 1, 101, 1), "stale generation cannot schedule")
 	require.NoError(t, g.Model(&githubObservationScopeFixture{}).Where("repository_id=1").Update("generation", 7).Error)
+	// A persistent unknown identity is visible, pageable and recheckable without
+	// pretending attempt zero is an actual GitHub snapshot.
+	require.NoError(t, g.Exec("INSERT INTO _tool_github_reprobe_targets VALUES(1,1,102,0,'owner/repo',?,?,true)", stamp, finished).Error)
+	require.NoError(t, g.Exec("INSERT INTO _tool_github_run_work_items VALUES(1,1,102,true)").Error)
+	unknownPage, unknownErr := ReadGithubFamilyGaps(instance, request, 1, 101, 1)
+	require.NoError(t, unknownErr)
+	require.Len(t, unknownPage.Items, 1)
+	require.Zero(t, unknownPage.Items[0].Attempt)
+	require.True(t, unknownPage.Items[0].Persistent)
+	require.Nil(t, unknownPage.Items[0].CompleteAt)
+	require.Error(t, RecheckGithubFamilyGap(instance, request, 2, 102, 0))
+	require.NoError(t, RecheckGithubFamilyGap(instance, request, 1, 102, 0))
+	unknownPage, unknownErr = ReadGithubFamilyGaps(instance, request, 1, 101, 1)
+	require.NoError(t, unknownErr)
+	require.Equal(t, time.Unix(0, 0).UTC(), *unknownPage.Items[0].NextProbe)
+	require.True(t, unknownPage.Items[0].Persistent)
 	receiptPipelineWriters[10] = true
 	_, readErr := ReadGithubFamilyObservations(instance, request, 0)
 	delete(receiptPipelineWriters, 10)

@@ -230,7 +230,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	missingRevision := publication.Lease.Generation
 	repeatedMissing, repeatedMissingErr := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(90*time.Minute))
 	require.NoError(t, repeatedMissingErr)
-	require.Len(t, repeatedMissing.Unavailable, 1)
+	require.Len(t, repeatedMissing.Deferred, 1)
 	require.Equal(t, missingRevision, publication.Lease.Generation)
 	var missingReplay jobsnapshot.Record
 	require.Nil(t, db.First(&missingReplay))
@@ -328,6 +328,37 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.Equal(t, knownEvents[1].AttemptID, knownEvents[2].AttemptID)
 	var incompleteObservation jobsnapshot.TaskObservation
 	require.NoError(t, db.First(&incompleteObservation))
+	var unknown jobsnapshot.ProbeTarget
+	require.NoError(t, db.First(&unknown, dal.Where("run=?", 999)))
+	require.Equal(t, 1, unknown.Missing.UnavailableCount)
+	require.True(t, unknown.NextProbe.After(time.Now().UTC()))
+	absent := jobsnapshot.Identity{Connection: 1, RepositoryID: 100, Repository: "owner/repo", Run: 999}
+	callsBefore := restCalls.Load()
+	_, known, lookupErr = jobsnapshot.RecoverRunIdentity(context.Background(), db, incomplete.publication.Lease, absent, endpoint, httpClient, time.Second, 5000)
+	require.NoError(t, lookupErr)
+	require.False(t, known)
+	require.Equal(t, callsBefore, restCalls.Load(), "same request/restart cannot spend another probe")
+	// Simulate two independent confirmations over 24 hours, then the third
+	// actual HTTP 404 must become persistent with the seven-day schedule.
+	earlier := time.Now().UTC().Add(-25 * time.Hour)
+	unknown.Missing.FirstUnavailable = &earlier
+	unknown.Missing.LastUnavailable = &earlier
+	unknown.Missing.LastRequest = "previous-independent-request"
+	unknown.Missing.UnavailableCount = 2
+	unknown.NextProbe = earlier
+	require.NoError(t, db.UpdateAllColumn(&unknown))
+	_, known, lookupErr = jobsnapshot.RecoverRunIdentity(context.Background(), db, incomplete.publication.Lease, absent, endpoint, httpClient, time.Second, 5000)
+	require.NoError(t, lookupErr)
+	require.False(t, known)
+	require.NoError(t, db.First(&unknown, dal.Where("run=?", 999)))
+	require.True(t, unknown.Missing.Persistent)
+	require.Equal(t, 3, unknown.Missing.UnavailableCount)
+	require.True(t, unknown.NextProbe.After(time.Now().UTC().Add(6*24*time.Hour)))
+	callsBefore = restCalls.Load()
+	_, known, lookupErr = jobsnapshot.RecoverRunIdentity(context.Background(), dalgorm.NewDalgorm(database), incomplete.publication.Lease, absent, endpoint, httpClient, time.Second, 5000)
+	require.NoError(t, lookupErr)
+	require.False(t, known)
+	require.Equal(t, callsBefore, restCalls.Load(), "persistent target survives a restarted database adapter without HTTP")
 	require.Contains(t, incompleteObservation.Payload, `"unconfirmed":1`)
 	require.NotEqual(t, frozen.Hash, incompleteObservation.Hash)
 

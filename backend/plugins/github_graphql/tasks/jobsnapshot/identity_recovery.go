@@ -38,8 +38,9 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	// Attempt zero means unknown only in the scheduling table. Publication and
 	// snapshot tables continue to require the full positive identity.
 	id.Attempt = 0
-	if err := queueProbe(ctx, db, lease, id, time.Unix(0, 0).UTC()); err != nil {
-		return id, false, err
+	due, prepareErr := prepareIdentityProbe(ctx, db, lease, id, time.Now().UTC())
+	if prepareErr != nil || !due {
+		return id, false, prepareErr
 	}
 	started := false
 	fetch, err := NewBudgetedFetch(endpoint, client, timeout, func(ctx context.Context) (bool, error) {
@@ -59,7 +60,7 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 		return id, false, err
 	}
 	if status == http.StatusNotFound || status == http.StatusForbidden {
-		return id, false, nil
+		return id, false, deferIdentityProbe(ctx, db, lease, id, time.Now().UTC())
 	}
 	if status != http.StatusOK {
 		return id, false, fmt.Errorf("GitHub run identity lookup failed")
@@ -71,7 +72,7 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	id.Repository = parent.Repository.FullName
 	id.Attempt, id.Suite, id.SuiteNode = parent.Attempt, parent.Suite, parent.SuiteNode
 	if !id.valid() {
-		return id, false, nil
+		return id, false, deferIdentityProbe(ctx, db, lease, id, time.Now().UTC())
 	}
 	tx := db.Begin()
 	defer func() { _ = tx.Rollback() }()
@@ -87,4 +88,58 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 		return id, false, err
 	}
 	return id, true, nil
+}
+
+// Preserve due time across collections. A request cannot repeatedly confirm its
+// own missing target, even when the UI has made it eligible again.
+func prepareIdentityProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, now time.Time) (bool, error) {
+	tx := db.Begin()
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
+		return false, err
+	}
+	seed := ProbeTarget{Connection: id.Connection, RepositoryID: id.RepositoryID, Run: id.Run, Repository: id.Repository, PriorityAt: now, NextProbe: time.Unix(0, 0).UTC()}
+	if err := tx.CreateIfNotExist(&seed); err != nil {
+		return false, err
+	}
+	var row ProbeTarget
+	if err := tx.First(&row, probeWhere(id), dal.Lock(true, false)); err != nil {
+		return false, err
+	}
+	if row.Missing.Principal != lease.Principal {
+		row.Missing = GapSchedule{Principal: lease.Principal}
+		row.NextProbe = time.Unix(0, 0).UTC()
+	}
+	row.Attempt = 0
+	row.Repository = id.Repository
+	if err := tx.UpdateAllColumn(&row); err != nil {
+		return false, err
+	}
+	due := !now.Before(row.NextProbe) && row.Missing.LastRequest != lease.Request
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return due, nil
+}
+
+func deferIdentityProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, at time.Time) error {
+	tx := db.Begin()
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
+		return err
+	}
+	var row ProbeTarget
+	if err := tx.First(&row, probeWhere(id), dal.Lock(true, false)); err != nil {
+		return err
+	}
+	next, err := row.Missing.ObserveUnavailable(lease.Principal, lease.Request, at)
+	if err != nil {
+		return err
+	}
+	row.Missing = next
+	row.NextProbe = *next.NextProbe
+	if err := tx.UpdateAllColumn(&row); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
