@@ -36,8 +36,8 @@ func TestGraphqlMetadataKeepsTypeAndPathWithoutChangingData(t *testing.T) {
 	defer server.Close()
 	httpClient := server.Client()
 	httpClient.Transport = GraphqlMetadataTransport{Base: httpClient.Transport}
-	client, err := CreateAsyncGraphqlClient(graphqlTestTask{ctx: context.Background()}, graphql.NewClient(server.URL, httpClient), logruslog.Global, nil)
-	require.NoError(t, err)
+	client, createErr := CreateAsyncGraphqlClient(graphqlTestTask{ctx: context.Background()}, graphql.NewClient(server.URL, httpClient), logruslog.Global, nil)
+	require.NoError(t, createErr)
 	defer client.Release()
 	q := struct{ Name string }{}
 	details, err := client.QueryWithMetadata(&q, nil)
@@ -78,8 +78,8 @@ func TestGraphqlMetadataResetsBetweenRequestsAndRetries(t *testing.T) {
 	defer server.Close()
 	h := server.Client()
 	h.Transport = GraphqlMetadataTransport{Base: h.Transport}
-	c, err := CreateAsyncGraphqlClient(graphqlTestTask{ctx: context.Background()}, graphql.NewClient(server.URL, h), logruslog.Global, nil)
-	require.NoError(t, err)
+	c, createErr := CreateAsyncGraphqlClient(graphqlTestTask{ctx: context.Background()}, graphql.NewClient(server.URL, h), logruslog.Global, nil)
+	require.NoError(t, createErr)
 	defer c.Release()
 	c.SetMaxRetry(2, time.Millisecond)
 	q := struct{ Name string }{}

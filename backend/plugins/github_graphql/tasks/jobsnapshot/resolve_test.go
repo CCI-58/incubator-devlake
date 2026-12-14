@@ -300,3 +300,73 @@ func TestRepositoryVisibilityAloneDoesNotProveActionsAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestResumableRESTKeepsPagesWhenBudgetEnds(t *testing.T) {
+	exhausted := errors.New("probe budget exhausted")
+	progress := RESTProgress{}
+	saved := RESTProgress{}
+	blocked := true
+	pages := []string{}
+	fetch := withRepository(func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if q == nil {
+			return 200, runBody(), nil
+		}
+		if blocked && q.Get("page") == "2" {
+			return 0, nil, exhausted
+		}
+		pages = append(pages, q.Get("page"))
+		if q.Get("page") == "1" {
+			return 200, page(2, []Job{job(1)}), nil
+		}
+		return 200, page(2, []Job{job(2)}), nil
+	})
+	persist := func(p RESTProgress) error {
+		// Round-trip persisted bytes to model a fresh process, not shared memory.
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, &saved)
+	}
+	got, err := ResolveRESTResumable(context.Background(), fixture, "https://api.github.com/", fetch, observed, &progress, persist)
+	if !errors.Is(err, exhausted) || got.State != "" || got.Jobs != nil || saved.NextPage != 2 {
+		t.Fatalf("bad paused result: %+v %+v %v", got, saved, err)
+	}
+	blocked = false
+	got, err = ResolveRESTResumable(context.Background(), fixture, "https://api.github.com/", fetch, observed.Add(time.Hour), &saved, persist)
+	if err != nil || got.State != Complete || len(got.Jobs) != 2 || len(got.Run) == 0 {
+		t.Fatalf("resume failed: %+v %v", got, err)
+	}
+	if strings.Join(pages, ",") != "1,2" {
+		t.Fatalf("repeated prior pages: %v", pages)
+	}
+}
+
+func TestResumableRESTRejectsChangedRunAndFailedProgressSave(t *testing.T) {
+	progress := RESTProgress{}
+	fetch := withRepository(func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if q == nil {
+			return 200, runBody(), nil
+		}
+		return 200, page(1, []Job{job(1)}), nil
+	})
+	got, err := ResolveRESTResumable(context.Background(), fixture, "https://api.github.com/", fetch, observed, &progress, func(RESTProgress) error { return errors.New("database unavailable") })
+	if err == nil || got.State != "" || got.Jobs != nil || progress.NextPage != 0 {
+		t.Fatal("publication without durable candidate", got, err)
+	}
+	got, err = ResolveRESTResumable(context.Background(), fixture, "https://api.github.com/", fetch, observed, &progress, func(RESTProgress) error { return nil })
+	if err != nil || got.State != Complete {
+		t.Fatal(got, err)
+	}
+	changed := withRepository(func(ctx context.Context, path string, q url.Values) (int, []byte, error) {
+		if q == nil {
+			return 200, []byte(strings.Replace(string(runBody()), `"id":11`, `"status":"changed","id":11`, 1)), nil
+		}
+		t.Fatal("queried jobs after run changed")
+		return 0, nil, nil
+	})
+	got, err = ResolveRESTResumable(context.Background(), fixture, "https://api.github.com/", changed, observed.Add(time.Hour), &progress, func(RESTProgress) error { return nil })
+	if err == nil || got.State != "" || got.Jobs != nil {
+		t.Fatal("changed run reused old pages", got, err)
+	}
+}

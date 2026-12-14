@@ -21,7 +21,7 @@ import (
 	"github.com/apache/incubator-devlake/core/context"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/plugin"
-	"github.com/apache/incubator-devlake/plugins/github_graphql/tasks/jobsnapshot"
+	"time"
 )
 
 type addJobSnapshots struct{}
@@ -33,10 +33,50 @@ func (*addJobSnapshots) Name() string {
 	return "add non-destructive GitHub job snapshots and reprobe budget"
 }
 func (*addJobSnapshots) Up(res context.BasicRes) errors.Error {
-	for _, table := range []interface{}{&jobsnapshot.Record{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ReprobeRequestUsage{}} {
+	for _, table := range []interface{}{&jobSnapshot20261214{}, &jobProbeBudget20261214{}, &jobProbeUsage20261214{}} {
 		if err := res.GetDal().AutoMigrate(table); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// Frozen migration schema; future runtime model changes need a new migration.
+type jobSnapshot20261214 struct {
+	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
+	Run              int64  `gorm:"primaryKey;autoIncrement:false"`
+	Attempt          int    `gorm:"primaryKey;autoIncrement:false"`
+	Repository       string `gorm:"type:varchar(255)"`
+	Suite            int64
+	SuiteNode        string `gorm:"type:varchar(255)"`
+	Pipeline         uint64
+	Task             uint64
+	State            string `gorm:"type:varchar(40)"`
+	ObservedAt       time.Time
+	CompleteAt       *time.Time
+	CompletePipeline uint64
+	CompleteTask     uint64
+	Jobs             []byte `gorm:"type:longblob"`
+}
+
+func (jobSnapshot20261214) TableName() string { return "_tool_github_job_snapshots" }
+
+// Frozen migration schema; future runtime model changes need a new migration.
+type jobProbeBudget20261214 struct {
+	Connection uint64 `gorm:"primaryKey;autoIncrement:false"`
+	StartedAt  time.Time
+	Used       int
+	Allowance  int
+}
+
+func (jobProbeBudget20261214) TableName() string { return "_tool_github_reprobe_budgets" }
+
+// Frozen migration schema; future runtime model changes need a new migration.
+type jobProbeUsage20261214 struct {
+	Connection uint64 `gorm:"primaryKey;autoIncrement:false"`
+	Request    string `gorm:"primaryKey;type:varchar(64)"`
+	Used       int
+}
+
+func (jobProbeUsage20261214) TableName() string { return "_tool_github_reprobe_request_usage" }

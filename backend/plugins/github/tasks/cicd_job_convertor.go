@@ -69,9 +69,6 @@ func ConvertJobs(taskCtx plugin.SubTaskContext) (err errors.Error) {
 		return err
 	}
 	defer cursor.Close()
-	jobIdGen := didgen.NewDomainIdGenerator(&models.GithubJob{})
-	runIdGen := didgen.NewDomainIdGenerator(&models.GithubRun{})
-	repoIdGen := didgen.NewDomainIdGenerator(&models.GithubRepo{})
 	converter, err := api.NewDataConverter(api.DataConverterArgs{
 		RawDataSubTaskArgs: api.RawDataSubTaskArgs{
 			Ctx: taskCtx,
@@ -84,45 +81,7 @@ func ConvertJobs(taskCtx plugin.SubTaskContext) (err errors.Error) {
 		InputRowType: reflect.TypeOf(models.GithubJob{}),
 		Input:        cursor,
 		Convert: func(inputRow interface{}) ([]interface{}, errors.Error) {
-			line := inputRow.(*models.GithubJob)
-
-			// Skip jobs with no started_at value (workaround for https://github.com/apache/incubator-devlake/issues/8442)
-			if line.StartedAt == nil {
-				return nil, nil
-			}
-			createdAt := *line.StartedAt
-			domainJob := &devops.CICDTask{
-				DomainEntity: domainlayer.DomainEntity{Id: jobIdGen.Generate(data.Options.ConnectionId, line.RunID,
-					line.ID)},
-				Name: line.Name,
-				TaskDatesInfo: devops.TaskDatesInfo{
-					CreatedDate:  createdAt,
-					StartedDate:  line.StartedAt,
-					FinishedDate: line.CompletedAt,
-				},
-				PipelineId:  runIdGen.Generate(data.Options.ConnectionId, line.RepoId, line.RunID),
-				CicdScopeId: repoIdGen.Generate(data.Options.ConnectionId, line.RepoId),
-				Type:        line.Type,
-				Environment: line.Environment,
-				Result: devops.GetResult(&devops.ResultRule{
-					Success: []string{StatusSuccess},
-					Failure: []string{StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
-					Default: devops.RESULT_DEFAULT,
-				}, line.Conclusion),
-				OriginalResult: line.Conclusion,
-				Status: devops.GetStatus(&devops.StatusRule{
-					Done:       []string{StatusCompleted, StatusSuccess, StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
-					InProgress: []string{StatusInProgress, StatusQueued, StatusWaiting, StatusPending},
-					Default:    devops.STATUS_OTHER,
-				}, line.Status),
-				OriginalStatus: line.Status,
-			}
-			if line.CompletedAt != nil && line.StartedAt != nil {
-				domainJob.DurationSec = float64(line.CompletedAt.Sub(*line.StartedAt).Milliseconds() / 1e3)
-			}
-			return []interface{}{
-				domainJob,
-			}, nil
+			return ConvertGithubJob(data, inputRow.(*models.GithubJob))
 		},
 	})
 	if err != nil {
@@ -130,4 +89,49 @@ func ConvertJobs(taskCtx plugin.SubTaskContext) (err errors.Error) {
 	}
 
 	return converter.Execute()
+}
+
+// ConvertGithubJob is shared by legacy batch conversion and atomic run-family publication.
+func ConvertGithubJob(data *GithubTaskData, line *models.GithubJob) ([]interface{}, errors.Error) {
+	jobIdGen := didgen.NewDomainIdGenerator(&models.GithubJob{})
+	runIdGen := didgen.NewDomainIdGenerator(&models.GithubRun{})
+	repoIdGen := didgen.NewDomainIdGenerator(&models.GithubRepo{})
+
+	// Skip jobs with no started_at value (workaround for https://github.com/apache/incubator-devlake/issues/8442)
+	if line.StartedAt == nil {
+		return nil, nil
+	}
+	createdAt := *line.StartedAt
+	domainJob := &devops.CICDTask{
+		DomainEntity: domainlayer.DomainEntity{Id: jobIdGen.Generate(data.Options.ConnectionId, line.RunID,
+			line.ID)},
+		Name: line.Name,
+		TaskDatesInfo: devops.TaskDatesInfo{
+			CreatedDate:  createdAt,
+			StartedDate:  line.StartedAt,
+			FinishedDate: line.CompletedAt,
+		},
+		PipelineId:  runIdGen.Generate(data.Options.ConnectionId, line.RepoId, line.RunID),
+		CicdScopeId: repoIdGen.Generate(data.Options.ConnectionId, line.RepoId),
+		Type:        line.Type,
+		Environment: line.Environment,
+		Result: devops.GetResult(&devops.ResultRule{
+			Success: []string{StatusSuccess},
+			Failure: []string{StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
+			Default: devops.RESULT_DEFAULT,
+		}, line.Conclusion),
+		OriginalResult: line.Conclusion,
+		Status: devops.GetStatus(&devops.StatusRule{
+			Done:       []string{StatusCompleted, StatusSuccess, StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
+			InProgress: []string{StatusInProgress, StatusQueued, StatusWaiting, StatusPending},
+			Default:    devops.STATUS_OTHER,
+		}, line.Status),
+		OriginalStatus: line.Status,
+	}
+	if line.CompletedAt != nil && line.StartedAt != nil {
+		domainJob.DurationSec = float64(line.CompletedAt.Sub(*line.StartedAt).Milliseconds() / 1e3)
+	}
+	return []interface{}{
+		domainJob,
+	}, nil
 }

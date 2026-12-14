@@ -21,7 +21,9 @@ limitations under the License.
 package jobsnapshot
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -52,6 +54,7 @@ type Snapshot struct {
 	State      State
 	ObservedAt time.Time
 	Jobs       []Job
+	Run        json.RawMessage
 }
 
 // Fetch uses the same credential and endpoint as the owning collection task.
@@ -106,6 +109,32 @@ func safeName(s string) bool {
 // It validates the run before and after pagination. Any unknown/error response
 // discards the candidate; a 404 records absence without claiming deletion.
 func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch Fetch, now time.Time) (Snapshot, error) {
+	return resolveREST(ctx, identity, endpoint, fetch, now, nil, nil)
+}
+
+// RESTProgress is a bounded candidate, never a published complete snapshot.
+// The owner persists it together with the credential generation and scope lease.
+// A save error prevents publication. Unknown failures invalidate the candidate;
+// exhausted budget alone preserves it for a later request/window.
+type RESTProgress struct {
+	Identity Identity
+	Endpoint string
+	NextPage int
+	Expected int
+	Jobs     []Job
+	RunHash  string
+}
+
+func ResolveRESTResumable(ctx context.Context, identity Identity, endpoint string, fetch Fetch, now time.Time,
+	progress *RESTProgress, save func(RESTProgress) error) (Snapshot, error) {
+	if progress == nil || save == nil {
+		return Snapshot{}, fmt.Errorf("missing durable REST progress")
+	}
+	return resolveREST(ctx, identity, endpoint, fetch, now, progress, save)
+}
+
+func resolveREST(ctx context.Context, identity Identity, endpoint string, fetch Fetch, now time.Time,
+	progress *RESTProgress, save func(RESTProgress) error) (Snapshot, error) {
 	empty := Snapshot{Identity: identity, ObservedAt: now.UTC()}
 	base, err := url.Parse(endpoint)
 	if !identity.valid() || fetch == nil || now.IsZero() || err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
@@ -169,6 +198,8 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 		return nil
 	}
 	root := "repos/" + identity.Repository + "/actions/runs/" + strconv.FormatInt(identity.Run, 10) + "/attempts/" + strconv.Itoa(identity.Attempt)
+	var verifiedRun json.RawMessage
+	runHash := ""
 	verify := func() (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -190,6 +221,16 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 		if r.ID != identity.Run || r.Attempt != identity.Attempt || r.Suite != identity.Suite || r.SuiteNode != identity.SuiteNode || r.Repository.ID != identity.RepositoryID || !strings.EqualFold(r.Repository.FullName, identity.Repository) {
 			return false, fmt.Errorf("GitHub run identity changed")
 		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, body); err != nil {
+			return false, err
+		}
+		hash := fmt.Sprintf("%x", sha256.Sum256(compact.Bytes()))
+		if runHash != "" && runHash != hash {
+			return false, fmt.Errorf("GitHub run changed during Jobs collection")
+		}
+		runHash = hash
+		verifiedRun = append(json.RawMessage(nil), body...)
 		return true, nil
 	}
 	exists, err := verify()
@@ -202,8 +243,36 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 	}
 	jobs := make([]Job, 0)
 	ids, checks := map[int64]bool{}, map[int64]bool{}
-	expected := -1
-	for page := 1; page <= 10000; page++ {
+	expected, nextPage := -1, 1
+	if progress != nil && progress.NextPage != 0 {
+		if progress.Identity != identity || progress.Endpoint != endpoint || progress.RunHash != runHash || progress.NextPage < 2 || progress.NextPage > 10001 || progress.Expected < 0 || progress.Expected > 1000000 || progress.Jobs == nil || len(progress.Jobs) > progress.Expected {
+			return empty, fmt.Errorf("REST progress identity or run changed")
+		}
+		nextPage, expected = progress.NextPage, progress.Expected
+		jobs = append(jobs, progress.Jobs...)
+		for _, job := range jobs {
+			check, e := checkID(base, identity.Repository, job.CheckRunURL)
+			if e != nil || check != job.CheckRunID || job.ID <= 0 || job.RunID != identity.Run || job.RunAttempt != identity.Attempt || ids[job.ID] || checks[check] {
+				return empty, fmt.Errorf("invalid persisted REST jobs")
+			}
+			ids[job.ID], checks[check] = true, true
+		}
+	}
+	finish := func() (Snapshot, error) {
+		exists, err := verify()
+		if err != nil {
+			return empty, err
+		}
+		if !exists {
+			empty.State = SourceUnavailable
+			return empty, nil
+		}
+		return Snapshot{Identity: identity, State: Complete, ObservedAt: now.UTC(), Jobs: jobs, Run: verifiedRun}, nil
+	}
+	if expected >= 0 && len(jobs) == expected {
+		return finish()
+	}
+	for page := nextPage; page <= 10000; page++ {
 		if err := ctx.Err(); err != nil {
 			return empty, err
 		}
@@ -243,16 +312,19 @@ func ResolveREST(ctx context.Context, identity Identity, endpoint string, fetch 
 			job.CheckRunID = check
 			jobs = append(jobs, job)
 		}
-		if len(jobs) == expected {
-			exists, err := verify()
-			if err != nil {
+		if save != nil {
+			candidate := RESTProgress{Identity: identity, Endpoint: endpoint, NextPage: page + 1, Expected: expected, Jobs: append([]Job{}, jobs...), RunHash: runHash}
+			payload, e := json.Marshal(candidate)
+			if e != nil || len(payload) > 16*1024*1024 {
+				return empty, fmt.Errorf("REST candidate exceeds storage limit")
+			}
+			if err := save(candidate); err != nil {
 				return empty, err
 			}
-			if !exists {
-				empty.State = SourceUnavailable
-				return empty, nil
-			}
-			return Snapshot{Identity: identity, State: Complete, ObservedAt: now.UTC(), Jobs: jobs}, nil
+			*progress = candidate
+		}
+		if len(jobs) == expected {
+			return finish()
 		}
 		if len(*response.Jobs) == 0 {
 			return empty, fmt.Errorf("GitHub jobs pagination did not advance")

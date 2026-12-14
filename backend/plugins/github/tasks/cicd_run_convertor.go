@@ -73,8 +73,6 @@ func ConvertRuns(taskCtx plugin.SubTaskContext) errors.Error {
 		return err
 	}
 	defer cursor.Close()
-	repoIdGen := didgen.NewDomainIdGenerator(&models.GithubRepo{})
-	runIdGen := didgen.NewDomainIdGenerator(&models.GithubRun{})
 	converter, err := api.NewDataConverter(api.DataConverterArgs{
 		RawDataSubTaskArgs: api.RawDataSubTaskArgs{
 			Ctx: taskCtx,
@@ -87,58 +85,7 @@ func ConvertRuns(taskCtx plugin.SubTaskContext) errors.Error {
 		InputRowType: reflect.TypeOf(models.GithubRun{}),
 		Input:        cursor,
 		Convert: func(inputRow interface{}) ([]interface{}, errors.Error) {
-			line := inputRow.(*models.GithubRun)
-			createdAt := time.Now()
-			if line.GithubCreatedAt != nil {
-				createdAt = *line.GithubCreatedAt
-			}
-			domainPipeline := &devops.CICDPipeline{
-				DomainEntity: domainlayer.DomainEntity{Id: runIdGen.Generate(
-					data.Options.ConnectionId, line.RepoId, line.ID),
-				},
-				Name: line.Name,
-				TaskDatesInfo: devops.TaskDatesInfo{
-					CreatedDate:  createdAt,
-					StartedDate:  line.RunStartedAt,
-					FinishedDate: line.GithubUpdatedAt,
-				},
-				CicdScopeId: repoIdGen.Generate(data.Options.ConnectionId, line.RepoId),
-				Type:        line.Type,
-				Environment: line.Environment,
-				Result: devops.GetResult(&devops.ResultRule{
-					Success: []string{StatusSuccess},
-					Failure: []string{StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
-					Default: devops.RESULT_DEFAULT,
-				}, line.Conclusion),
-				OriginalResult: line.Conclusion,
-				Status: devops.GetStatus(&devops.StatusRule{
-					Done:       []string{StatusCompleted, StatusSuccess, StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
-					InProgress: []string{StatusInProgress, StatusQueued, StatusWaiting, StatusPending},
-					Default:    devops.STATUS_OTHER,
-				}, line.Status),
-				OriginalStatus: line.Status,
-				DisplayTitle:   line.DisplayTitle,
-				Url:            line.URL,
-			}
-			if line.GithubUpdatedAt != nil && line.RunStartedAt != nil {
-				domainPipeline.DurationSec = float64(line.GithubUpdatedAt.Sub(*line.RunStartedAt).Milliseconds() / 1e3)
-			}
-
-			domainPipelineCommit := &devops.CiCDPipelineCommit{
-				PipelineId: runIdGen.Generate(
-					data.Options.ConnectionId, line.RepoId, line.ID),
-				CommitSha:    line.HeadSha,
-				Branch:       line.HeadBranch,
-				RepoId:       repoIdGen.Generate(data.Options.ConnectionId, repoId),
-				RepoUrl:      repo.HTMLUrl,
-				DisplayTitle: line.DisplayTitle,
-				Url:          line.HTMLURL,
-			}
-
-			return []interface{}{
-				domainPipeline,
-				domainPipelineCommit,
-			}, nil
+			return ConvertGithubRun(data, inputRow.(*models.GithubRun), repo)
 		},
 	})
 	if err != nil {
@@ -146,4 +93,63 @@ func ConvertRuns(taskCtx plugin.SubTaskContext) errors.Error {
 	}
 
 	return converter.Execute()
+}
+
+// ConvertGithubRun is shared by legacy batch conversion and atomic run-family publication.
+func ConvertGithubRun(data *GithubTaskData, line *models.GithubRun, repo *models.GithubRepo) ([]interface{}, errors.Error) {
+	repoIdGen := didgen.NewDomainIdGenerator(&models.GithubRepo{})
+	runIdGen := didgen.NewDomainIdGenerator(&models.GithubRun{})
+	repoId := data.Options.GithubId
+
+	createdAt := time.Now()
+	if line.GithubCreatedAt != nil {
+		createdAt = *line.GithubCreatedAt
+	}
+	domainPipeline := &devops.CICDPipeline{
+		DomainEntity: domainlayer.DomainEntity{Id: runIdGen.Generate(
+			data.Options.ConnectionId, line.RepoId, line.ID),
+		},
+		Name: line.Name,
+		TaskDatesInfo: devops.TaskDatesInfo{
+			CreatedDate:  createdAt,
+			StartedDate:  line.RunStartedAt,
+			FinishedDate: line.GithubUpdatedAt,
+		},
+		CicdScopeId: repoIdGen.Generate(data.Options.ConnectionId, line.RepoId),
+		Type:        line.Type,
+		Environment: line.Environment,
+		Result: devops.GetResult(&devops.ResultRule{
+			Success: []string{StatusSuccess},
+			Failure: []string{StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
+			Default: devops.RESULT_DEFAULT,
+		}, line.Conclusion),
+		OriginalResult: line.Conclusion,
+		Status: devops.GetStatus(&devops.StatusRule{
+			Done:       []string{StatusCompleted, StatusSuccess, StatusFailure, StatusCancelled, StatusTimedOut, StatusStartUpFailure},
+			InProgress: []string{StatusInProgress, StatusQueued, StatusWaiting, StatusPending},
+			Default:    devops.STATUS_OTHER,
+		}, line.Status),
+		OriginalStatus: line.Status,
+		DisplayTitle:   line.DisplayTitle,
+		Url:            line.URL,
+	}
+	if line.GithubUpdatedAt != nil && line.RunStartedAt != nil {
+		domainPipeline.DurationSec = float64(line.GithubUpdatedAt.Sub(*line.RunStartedAt).Milliseconds() / 1e3)
+	}
+
+	domainPipelineCommit := &devops.CiCDPipelineCommit{
+		PipelineId: runIdGen.Generate(
+			data.Options.ConnectionId, line.RepoId, line.ID),
+		CommitSha:    line.HeadSha,
+		Branch:       line.HeadBranch,
+		RepoId:       repoIdGen.Generate(data.Options.ConnectionId, repoId),
+		RepoUrl:      repo.HTMLUrl,
+		DisplayTitle: line.DisplayTitle,
+		Url:          line.HTMLURL,
+	}
+
+	return []interface{}{
+		domainPipeline,
+		domainPipelineCommit,
+	}, nil
 }
