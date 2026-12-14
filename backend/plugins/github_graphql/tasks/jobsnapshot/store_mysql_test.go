@@ -51,6 +51,16 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	require.NoError(t, database.Migrator().DropTable(&Record{}, &publicationFixture{}))
 	require.NoError(t, database.AutoMigrate(&Record{}, &publicationFixture{}))
 	db := dalgorm.NewDalgorm(database)
+	// Reproduce the database's actual rounding, not a Go-only approximation:
+	// the old seed check rejected this first observation as "older" than itself.
+	submillisecond := observed.Add(900 * time.Microsecond)
+	seed := Record{Connection: fixture.Connection, RepositoryID: fixture.RepositoryID, Run: fixture.Run, Attempt: fixture.Attempt,
+		Suite: fixture.Suite, SuiteNode: fixture.SuiteNode, ObservedAt: submillisecond}
+	require.NoError(t, db.Create(&seed))
+	var rounded Record
+	require.NoError(t, db.First(&rounded))
+	require.True(t, rounded.ObservedAt.After(submillisecond), "MySQL precision premise: input=%s stored=%s", submillisecond, rounded.ObservedAt)
+	require.NoError(t, db.Delete(&Record{}, dal.Where("connection=? AND repository_id=? AND run=? AND attempt=?", fixture.Connection, fixture.RepositoryID, fixture.Run, fixture.Attempt)))
 	completeJob := job(1)
 	completeJob.CheckRunID = 1001
 	complete := Snapshot{Identity: fixture, State: Complete, ObservedAt: observed.Add(900 * time.Microsecond), Jobs: []Job{completeJob}, generation: 17}
