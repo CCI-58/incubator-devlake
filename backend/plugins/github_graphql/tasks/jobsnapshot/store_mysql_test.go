@@ -53,7 +53,7 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	db := dalgorm.NewDalgorm(database)
 	completeJob := job(1)
 	completeJob.CheckRunID = 1001
-	complete := Snapshot{Identity: fixture, State: Complete, ObservedAt: observed, Jobs: []Job{completeJob}, generation: 17}
+	complete := Snapshot{Identity: fixture, State: Complete, ObservedAt: observed.Add(900 * time.Microsecond), Jobs: []Job{completeJob}, generation: 17}
 	publish := func(tx dal.Transaction, s Snapshot) errors.Error {
 		return tx.CreateOrUpdate(&publicationFixture{ID: 1, Value: s.ObservedAt.Format(time.RFC3339)})
 	}

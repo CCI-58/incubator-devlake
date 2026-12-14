@@ -152,10 +152,14 @@ func TestRunFamilyMysqlAtomicReplacementAndMissingRetention(t *testing.T) {
 	running.Jobs = append([]Job{}, complete.Jobs...)
 	running.Jobs[0].Status, running.Jobs[0].Conclusion = "in_progress", ""
 	running.Jobs[0].CompletedAt = nil
-	running.ObservedAt = observed.Add(100 * time.Hour)
+	running.ObservedAt = observed.Add(100*time.Hour + 999900*time.Microsecond)
 	require.Nil(t, saveStorageFixture(db, running, 1000, 2000, publish))
 	var runningPipeline devops.CICDPipeline
 	require.Nil(t, db.First(&runningPipeline))
 	require.Equal(t, devops.STATUS_IN_PROGRESS, runningPipeline.Status)
+	var precise Record
+	require.Nil(t, db.First(&precise))
+	require.True(t, precise.ObservedAt.Equal(running.ObservedAt.Truncate(time.Millisecond)))
+	require.True(t, precise.CompleteAt.Equal(running.ObservedAt.Truncate(time.Millisecond)))
 
 }

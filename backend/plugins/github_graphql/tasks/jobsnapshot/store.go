@@ -66,6 +66,10 @@ var alreadyPublished = errors.Default.New("GitHub family already published by th
 // save is also exercised directly by the storage regression tests. Runtime
 // publication must use SaveOwned to validate the existing collection receipt.
 func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish, guard func(dal.Transaction) errors.Error, ctx context.Context) errors.Error {
+	// MySQL stores these timestamps at millisecond precision. Normalize BEFORE
+	// inserting the seed and comparing it: database rounding upward must not make
+	// a first publication appear older than the row it has just created.
+	snapshot.ObservedAt = snapshot.ObservedAt.UTC().Truncate(time.Millisecond)
 	identity := snapshot.Identity
 	if db == nil || !identity.valid() || pipeline == 0 || task == 0 || snapshot.ObservedAt.IsZero() ||
 		snapshot.State != Complete && snapshot.State != SourceUnavailable ||
