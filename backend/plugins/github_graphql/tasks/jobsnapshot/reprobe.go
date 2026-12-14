@@ -88,10 +88,11 @@ func (s GapSchedule) Recheck(at time.Time) GapSchedule {
 // ReprobeBudget is one rolling hour per connection, shared across repositories,
 // projects, retries and processes. It uses DB time to avoid client clock resets.
 type ReprobeBudget struct {
-	Connection uint64 `gorm:"primaryKey;autoIncrement:false"`
-	StartedAt  time.Time
-	Used       int
-	Allowance  int
+	CursorRepository int64
+	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
+	StartedAt        time.Time
+	Used             int
+	Allowance        int
 }
 
 func (ReprobeBudget) TableName() string { return "_tool_github_reprobe_budgets" }
@@ -111,6 +112,10 @@ func (ReprobeRequestUsage) TableName() string { return "_tool_github_reprobe_req
 // have consumed quota. All pages, permission probes, retries use this function.
 // HourlyLimit is the confirmed upstream limit, not remaining quota or a fallback.
 func ReserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int) (bool, errors.Error) {
+	return reserveProbe(db, connection, request, hourlyLimit, nil, nil)
+}
+
+func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int, target *Identity, started *bool) (bool, errors.Error) {
 	if db == nil || connection == 0 || request == "" || len(request) > 64 || hourlyLimit < 0 {
 		return false, errors.BadInput.New("invalid GitHub reprobe budget")
 	}
@@ -148,16 +153,29 @@ func ReserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 	if closeErr != nil {
 		return false, errors.Convert(closeErr)
 	}
-	now = now.UTC()
+	// Match GORM/MySQL timestamp precision so freshly persisted scope windows
+	// compare equal before and after a process restart.
+	now = now.UTC().Truncate(time.Millisecond)
 	if now.IsZero() {
 		return false, errors.Default.New("database clock unavailable")
 	}
 	allowance := hourlyLimit / 20
 	if budget.StartedAt.IsZero() || !now.Before(budget.StartedAt.Add(time.Hour)) {
 		budget.StartedAt, budget.Used, budget.Allowance = now, 0, allowance
+		if target != nil {
+			if err := allocateProbeScopes(tx, &budget, now); err != nil {
+				return false, err
+			}
+		}
 	} else if allowance < budget.Allowance {
 		budget.Allowance = allowance
 	}
+	// Persist allocation even when this caller has no turn. Otherwise a refusal
+	// would roll back the new window and allow the next caller to redistribute it.
+	if err := tx.UpdateAllColumn(&budget); err != nil {
+		return false, err
+	}
+	refused := func() (bool, errors.Error) { return false, tx.Commit() }
 	// A larger advertised upstream limit cannot reset/increase an active window.
 	usage := ReprobeRequestUsage{Connection: connection, Request: request}
 	if err := tx.CreateIfNotExist(&usage); err != nil {
@@ -167,7 +185,40 @@ func ReserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 		return false, err
 	}
 	if budget.Used >= budget.Allowance || usage.Used >= 100 {
-		return false, nil
+		return refused()
+	}
+	if target != nil {
+		var scope ProbeScopeBudget
+		err := tx.First(&scope, dal.Where("connection=? AND repository_id=?", connection, target.RepositoryID), dal.Lock(true, false))
+		if tx.IsErrorNotFound(err) {
+			return refused()
+		}
+		if err != nil {
+			return false, err
+		}
+		if !scope.StartedAt.Equal(budget.StartedAt) || scope.Used >= scope.Allowance {
+			return refused()
+		}
+		if !*started {
+			var head ProbeTarget
+			if err := tx.First(&head, dal.Where("connection=? AND repository_id=? AND next_probe<=?", connection, target.RepositoryID, now), dal.Orderby("priority_at ASC,run ASC"), dal.Lock(true, false)); err != nil {
+				if tx.IsErrorNotFound(err) {
+					return refused()
+				}
+				return false, err
+			}
+			if head.Run != target.Run || head.Attempt != target.Attempt {
+				return refused()
+			}
+			head.PriorityAt = now
+			if err := tx.UpdateAllColumn(&head); err != nil {
+				return false, err
+			}
+		}
+		scope.Used++
+		if err := tx.UpdateAllColumn(&scope); err != nil {
+			return false, err
+		}
 	}
 	budget.Used++
 	usage.Used++
@@ -179,6 +230,9 @@ func ReserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
+	}
+	if started != nil {
+		*started = true
 	}
 	return true, nil
 }

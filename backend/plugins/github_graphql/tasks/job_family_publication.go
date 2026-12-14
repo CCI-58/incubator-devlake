@@ -69,13 +69,6 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 			return outcome, fmt.Errorf("GitHub family batch crosses collection scope")
 		}
 	}
-	// Creating the fetch does not send HTTP; normal GraphQL batches use no
-	// per-run REST lookup. Every fallback request reserves against the same
-	// durable receipt request and connection, including resumed-page probes.
-	fetch, err := p.fallbackFetch()
-	if err != nil {
-		return outcome, err
-	}
 	families, err := ReadJobFamilies(ctx, inputs, pageSize, observed, p.Data.GraphqlClient.QueryWithMetadata)
 	if err != nil {
 		return outcome, err
@@ -91,7 +84,7 @@ func (p *FamilyPublication) PublishBatch(ctx context.Context, inputs []FamilyInp
 		}
 		outcome.Complete++
 	}
-	err = p.resolveFallback(ctx, families, observed, fetch, &outcome)
+	err = p.resolveFallback(ctx, families, observed, &outcome)
 	return outcome, err
 }
 
@@ -102,25 +95,22 @@ func (p *FamilyPublication) PublishMissing(ctx context.Context, id jobsnapshot.I
 	if id.Connection != p.Lease.Connection || id.RepositoryID != p.Lease.RepositoryID {
 		return outcome, fmt.Errorf("GitHub missing run crosses scope")
 	}
-	fetch, err := p.fallbackFetch()
-	if err != nil {
-		return outcome, err
-	}
 	families := []FamilyResult{{NeedsREST: true, Snapshot: jobsnapshot.Snapshot{Identity: id}}}
-	err = p.resolveFallback(ctx, families, observed, fetch, &outcome)
+	err := p.resolveFallback(ctx, families, observed, &outcome)
 	return outcome, err
 }
 
-func (p *FamilyPublication) fallbackFetch() (jobsnapshot.Fetch, error) {
+func (p *FamilyPublication) fallbackFetch(id jobsnapshot.Identity) (jobsnapshot.Fetch, error) {
+	started := false
 	return jobsnapshot.NewBudgetedFetch(p.RESTEndpoint, p.RESTClient, p.RESTTimeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		return jobsnapshot.ReserveProbe(p.DB, p.Lease.Connection, p.Lease.Request, p.RESTLimit)
+		return jobsnapshot.ReserveTargetProbe(p.DB, p.Lease, id, p.RESTLimit, &started)
 	})
 }
 
-func (p *FamilyPublication) resolveFallback(ctx context.Context, families []FamilyResult, observed time.Time, fetch jobsnapshot.Fetch, outcome *FamilyBatchOutcome) error {
+func (p *FamilyPublication) resolveFallback(ctx context.Context, families []FamilyResult, observed time.Time, outcome *FamilyBatchOutcome) error {
 	for _, family := range families {
 		if !family.NeedsREST {
 			continue
@@ -131,9 +121,20 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 		if readErr != nil && !p.DB.IsErrorNotFound(readErr) {
 			return readErr
 		}
+		next := observed
+		if readErr == nil && prior.Principal == p.Lease.Principal && prior.NextProbe != nil {
+			next = *prior.NextProbe
+		}
+		if err := jobsnapshot.QueueProbe(ctx, p.DB, p.Lease, id, next); err != nil {
+			return err
+		}
 		if readErr == nil && prior.State == string(jobsnapshot.SourceUnavailable) && prior.Principal == p.Lease.Principal && !prior.GapSchedule.Due(observed) {
 			outcome.Deferred = append(outcome.Deferred, id)
 			continue
+		}
+		fetch, fetchErr := p.fallbackFetch(id)
+		if fetchErr != nil {
+			return fetchErr
 		}
 		progress, loadErr := jobsnapshot.LoadRESTProgress(ctx, p.DB, p.Lease, id)
 		if loadErr != nil {
@@ -182,5 +183,19 @@ func (p *FamilyPublication) publish(ctx context.Context, snapshot jobsnapshot.Sn
 		return err
 	}
 	p.Lease = lease
-	return nil
+	if snapshot.State == jobsnapshot.Complete {
+		if err := jobsnapshot.CompleteProbe(ctx, p.DB, p.Lease, snapshot.Identity); err != nil {
+			return err
+		}
+		return jobsnapshot.DiscardRESTProgress(ctx, p.DB, p.Lease, snapshot.Identity)
+	}
+	var saved jobsnapshot.Record
+	id := snapshot.Identity
+	if err := p.DB.First(&saved, dal.Where("connection=? AND repository_id=? AND run=? AND attempt=?", id.Connection, id.RepositoryID, id.Run, id.Attempt)); err != nil {
+		return err
+	}
+	if saved.NextProbe == nil {
+		return fmt.Errorf("unavailable family has no reprobe schedule")
+	}
+	return jobsnapshot.QueueProbe(ctx, p.DB, p.Lease, id, *saved.NextProbe)
 }

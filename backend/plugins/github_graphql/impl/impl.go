@@ -86,6 +86,8 @@ func (p GithubGraphql) GetTablesInfo() []dal.Tabler {
 		&jobsnapshot.ScopeFence{},
 		&jobsnapshot.RESTCandidate{},
 		&jobsnapshot.ReprobeBudget{},
+		&jobsnapshot.ProbeTarget{},
+		&jobsnapshot.ProbeScopeBudget{},
 		&jobsnapshot.ReprobeRequestUsage{},
 	}
 }

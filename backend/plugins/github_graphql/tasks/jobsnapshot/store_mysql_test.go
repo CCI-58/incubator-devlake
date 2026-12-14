@@ -177,3 +177,69 @@ func TestReprobeBudgetMysqlSharedAcrossRestartsAndRequests(t *testing.T) {
 func saveStorageFixture(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish) errors.Error {
 	return save(db, snapshot, pipeline, task, publish, nil, nil)
 }
+
+// Recreating the DAL/request cannot change a fixed window allocation or FIFO.
+func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
+	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("isolated MySQL not configured")
+	}
+	database, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	raw, err := database.DB()
+	require.NoError(t, err)
+	defer raw.Close()
+	var name string
+	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
+	require.Equal(t, "lake_sourcecontrol_test", name)
+	tables := []interface{}{&ReprobeBudget{}, &ReprobeRequestUsage{}, &ProbeTarget{}, &ProbeScopeBudget{}}
+	require.NoError(t, database.Migrator().DropTable(tables...))
+	require.NoError(t, database.AutoMigrate(tables...))
+	db := dalgorm.NewDalgorm(database)
+	before := time.Now().UTC().Add(-time.Hour)
+	for _, target := range []ProbeTarget{
+		{Connection: 52, RepositoryID: 100, Run: 11, Attempt: 1, PriorityAt: before, NextProbe: before},
+		{Connection: 52, RepositoryID: 100, Run: 12, Attempt: 1, PriorityAt: before.Add(time.Second), NextProbe: before},
+		{Connection: 52, RepositoryID: 101, Run: 13, Attempt: 1, PriorityAt: before, NextProbe: before},
+	} {
+		require.Nil(t, db.Create(&target))
+	}
+	a := fixture
+	a.Attempt = 1
+	a.Run = 12
+	started := false
+	ok, e := reserveProbe(db, 52, "one", 320, &a, &started)
+	require.Nil(t, e)
+	require.False(t, ok, "later run cannot jump FIFO")
+	var window ReprobeBudget
+	require.Nil(t, db.First(&window))
+	require.Equal(t, 16, window.Allowance, "refused first caller still freezes allocation")
+	a.Run = 11
+	for i := 0; i < 8; i++ {
+		ok, e = reserveProbe(db, 52, "one", 320, &a, &started)
+		require.Nil(t, e)
+		require.True(t, ok)
+	}
+	ok, e = reserveProbe(db, 52, "one", 320, &a, &started)
+	require.Nil(t, e)
+	require.False(t, ok, "busy repository cannot spend the other's slice")
+	b := a
+	b.RepositoryID = 101
+	b.Run = 13
+	started = false
+	restarted := dalgorm.NewDalgorm(database)
+	for i := 0; i < 8; i++ {
+		ok, e = reserveProbe(restarted, 52, "two", 320, &b, &started)
+		require.Nil(t, e)
+		require.True(t, ok)
+	}
+	started = false
+	a.Run = 12
+	ok, e = reserveProbe(restarted, 52, "ui-click", 640, &a, &started)
+	require.Nil(t, e)
+	require.False(t, ok, "new request and increased limit do not reset quota")
+	require.NoError(t, database.Exec("UPDATE _tool_github_reprobe_budgets SET started_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 2 HOUR)").Error)
+	ok, e = reserveProbe(restarted, 52, "next", 320, &a, &started)
+	require.Nil(t, e)
+	require.True(t, ok, "unserved target becomes the next FIFO head")
+}
