@@ -31,7 +31,7 @@ import (
 // It is not itself a metric coverage certificate.
 type Record struct {
 	GapSchedule      `gorm:"embedded"`
-	Generation       uint64
+	Generation       uint64 // last complete publication; absence does not advance it
 	RunBody          []byte `gorm:"type:longblob"`
 	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
 	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
@@ -102,7 +102,6 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 	current.Repository = identity.Repository
 	current.Pipeline, current.Task = pipeline, task
 	current.State, current.ObservedAt = string(snapshot.State), snapshot.ObservedAt.UTC()
-	current.Generation = snapshot.generation
 	if snapshot.principal != "" && snapshot.State == SourceUnavailable {
 		next, err := current.GapSchedule.ObserveUnavailable(snapshot.principal, snapshot.request, snapshot.ObservedAt)
 		if err != nil {
@@ -114,6 +113,7 @@ func save(db dal.Dal, snapshot Snapshot, pipeline, task uint64, publish Publish,
 		if err := publish(tx, snapshot); err != nil {
 			return err
 		}
+		current.Generation = snapshot.generation
 		current.Jobs = payload
 		current.RunBody = append([]byte(nil), snapshot.Run...)
 		current.GapSchedule = GapSchedule{}

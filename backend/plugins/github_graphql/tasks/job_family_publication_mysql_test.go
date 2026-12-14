@@ -201,6 +201,8 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.Nil(t, db.First(&after))
 	require.Equal(t, original.Jobs, after.Jobs)
 	require.Equal(t, original.CompleteAt, after.CompleteAt)
+	require.Equal(t, original.Generation, after.Generation, "an absence observation is not a new complete publication")
+	require.Greater(t, publication.Lease.Generation, original.Generation, "ownership revision still fences late writers")
 	generation := publication.Lease.Generation
 	calls := restCalls.Load()
 	publication.RESTLimit = 0

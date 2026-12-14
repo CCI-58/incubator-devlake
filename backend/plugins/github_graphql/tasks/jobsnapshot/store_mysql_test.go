@@ -53,18 +53,19 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	db := dalgorm.NewDalgorm(database)
 	completeJob := job(1)
 	completeJob.CheckRunID = 1001
-	complete := Snapshot{Identity: fixture, State: Complete, ObservedAt: observed, Jobs: []Job{completeJob}}
+	complete := Snapshot{Identity: fixture, State: Complete, ObservedAt: observed, Jobs: []Job{completeJob}, generation: 17}
 	publish := func(tx dal.Transaction, s Snapshot) errors.Error {
 		return tx.CreateOrUpdate(&publicationFixture{ID: 1, Value: s.ObservedAt.Format(time.RFC3339)})
 	}
 	require.Nil(t, saveStorageFixture(db, complete, 10, 20, publish))
 	read := func() Record { var r Record; require.Nil(t, db.First(&r)); return r }
 	original := read()
-	absent := Snapshot{Identity: fixture, State: SourceUnavailable, ObservedAt: observed.Add(time.Hour)}
+	absent := Snapshot{Identity: fixture, State: SourceUnavailable, ObservedAt: observed.Add(time.Hour), generation: 18}
 	require.Nil(t, saveStorageFixture(db, absent, 11, 21, func(dal.Transaction, Snapshot) errors.Error { t.Fatal("absence invoked publisher"); return nil }))
 	missing := read()
 	require.Equal(t, string(SourceUnavailable), missing.State)
 	require.Equal(t, original.Jobs, missing.Jobs)
+	require.EqualValues(t, 17, missing.Generation, "absence retains the complete publication generation")
 	require.Equal(t, original.CompleteAt, missing.CompleteAt)
 	require.Equal(t, uint64(10), missing.CompletePipeline)
 	// Simulate a fresh process by creating a new DAL wrapper; the saved value is durable.
@@ -105,6 +106,7 @@ func TestSnapshotMysqlRetainsCompleteAndRollsBackInterruptedPublication(t *testi
 	var neverComplete Record
 	require.Nil(t, db.First(&neverComplete, dal.Where("run=?", 12)))
 	require.Nil(t, neverComplete.CompleteAt)
+	require.Zero(t, neverComplete.Generation)
 	require.Empty(t, neverComplete.Jobs)
 }
 
