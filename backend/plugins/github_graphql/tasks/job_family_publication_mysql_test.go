@@ -244,6 +244,9 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	require.Empty(t, outcome.Unavailable)
 	require.Equal(t, calls, restCalls.Load(), "exhausted budget must send no HTTP")
 	require.Equal(t, generation, publication.Lease.Generation, "deferred is not a new observation or publication")
+	var exhausted jobsnapshot.ReprobeBudget
+	require.NoError(t, db.First(&exhausted, dal.Where("connection=?", 1)))
+	require.Zero(t, exhausted.Allowance, "unconfirmed upstream quota must persist a zero allowance")
 	count, countErr := db.Count(dal.From(&devops.CICDTask{}))
 	require.Nil(t, countErr)
 	require.EqualValues(t, 1, count)
@@ -259,6 +262,9 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	// Exercise the actual stage driver against the isolated DB and authenticated
 	// test HTTP path, including restart from the same sealed durable workset.
 	missing.Store(false)
+	// Quota was deliberately reduced to zero above. A successful rate-limit
+	// read must not replenish that same window; recovery starts in a new one.
+	require.NoError(t, database.Exec("UPDATE _tool_github_reprobe_budgets SET started_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 2 HOUR) WHERE connection=1").Error)
 	require.Nil(t, db.Delete(&jobsnapshot.Record{}, dal.Where("connection=?", 1)))
 	normal, normalErr := jobsnapshot.NewBudgetedFetch(endpoint, httpClient, time.Second, func(context.Context) (bool, error) { return true, nil })
 	require.NoError(t, normalErr)
