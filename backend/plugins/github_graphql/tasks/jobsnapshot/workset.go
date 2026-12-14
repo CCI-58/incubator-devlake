@@ -170,7 +170,7 @@ func beginRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until t
 	// Interrupted list candidates survive only in their creation-time range.
 	query := `INSERT INTO _tool_github_run_work_items (connection,repository_id,run_id,listed,selected)
  SELECT ?,?,known.run_id,false,true FROM (
- SELECT id AS run_id FROM _tool_github_runs WHERE connection_id=? AND repo_id=? AND github_created_at>=? AND github_created_at<?
+ SELECT id AS run_id FROM _tool_github_runs WHERE connection_id=? AND repo_id=? AND (github_created_at IS NULL OR (github_created_at>=? AND github_created_at<?))
  UNION SELECT run AS run_id FROM _tool_github_job_snapshots WHERE connection=? AND repository_id=? AND state=?
  UNION SELECT run AS run_id FROM _tool_github_rest_candidates WHERE connection=? AND repository_id=?
  UNION SELECT run_id FROM _tool_github_run_work_items WHERE connection=? AND repository_id=? AND candidate_created_at>=? AND candidate_created_at<?
@@ -230,8 +230,8 @@ func stageRunWorkset(ctx context.Context, db dal.Dal, lease Lease, rows []json.R
 
 // ReadRunWorkset returns bounded keyset pages only after complete enumeration.
 // Only current-period runs, unresolved gaps and candidates are returned.
-// UnknownDateCount must withhold coverage without turning undated history into
-// an unbounded remote scan. Unlisted selected items reconcile their snapshot or
+// Undated IDs are included, but remote identity recovery uses the same durable
+// quota and FIFO as other missing targets; it is not an unbounded remote scan. Unlisted selected items reconcile their snapshot or
 // tool rows; they cannot be skipped or treated as successful zero-job runs.
 func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, limit int) ([]RunWorkItem, errors.Error) {
 	if db == nil || after < 0 || limit < 1 || limit > 100 {
@@ -285,5 +285,31 @@ func countUndatedRuns(tx dal.Transaction, lease Lease) (int64, errors.Error) {
 	return tx.Count(dal.From("_tool_github_runs"), dal.Where(`connection_id=? AND repo_id=? AND github_created_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM _tool_github_run_work_items w
  WHERE w.connection=? AND w.repository_id=? AND w.run_id=_tool_github_runs.id
- AND w.listed=true AND w.candidate_created_at IS NOT NULL)`, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID))
+ AND w.candidate_created_at IS NOT NULL)`, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID))
+}
+
+// RefreshUnknownDates runs after bounded identity recovery and before freezing
+// evidence. It changes only the current workset's diagnostic count.
+func RefreshUnknownDates(ctx context.Context, db dal.Dal, lease Lease) errors.Error {
+	tx := db.Begin()
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
+		return err
+	}
+	var work RunWorkset
+	if err := tx.First(&work, worksetWhere(lease), dal.Lock(true, false)); err != nil {
+		return err
+	}
+	if work.Task != lease.Task || work.Request != lease.Request || !work.Sealed {
+		return errors.Default.New("GitHub recovery workset changed")
+	}
+	count, err := countUndatedRuns(tx, lease)
+	if err != nil {
+		return err
+	}
+	work.UnknownDateCount = count
+	if err := tx.UpdateAllColumn(&work); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

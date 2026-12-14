@@ -53,6 +53,10 @@ func QueueProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, next 
 	if !id.valid() || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID {
 		return errors.BadInput.New("invalid reprobe target")
 	}
+	return queueProbe(ctx, db, lease, id, next)
+}
+
+func queueProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, next time.Time) errors.Error {
 	tx := db.Begin()
 	defer func() { _ = tx.Rollback() }()
 	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {

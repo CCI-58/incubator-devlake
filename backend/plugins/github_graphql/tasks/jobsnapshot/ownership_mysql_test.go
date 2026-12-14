@@ -138,7 +138,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.NotNil(t, readErr, "failed enumeration cannot become coverage")
 	var stagedIDs []int64
 	require.Nil(t, db.Pluck("run_id", &stagedIDs, dal.From(&RunWorkItem{}), dal.Where("selected=?", true), dal.Orderby("run_id ASC")))
-	require.Equal(t, []int64{7, 8, 11}, stagedIDs, "known tool, gap and checkpoint-only IDs are retained before HTTP")
+	require.Equal(t, []int64{6, 7, 8, 9, 11}, stagedIDs, "known tool, gap and checkpoint-only IDs are retained before HTTP")
 	goodFetch := listingFetch(t, func(context.Context, string, url.Values) (int, []byte, error) {
 		listingCalls++
 		return 200, listingPage(t, 1, []json.RawMessage{listingRow(t, 9, listingStart, "completed")}), nil
@@ -157,12 +157,12 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.EqualValues(t, 1, work.Count, "only newly listed rows count as enumeration")
 	items, readErr := ReadRunWorkset(context.Background(), dalgorm.NewDalgorm(database), owned, 0, 10)
 	require.Nil(t, readErr)
-	require.Len(t, items, 4)
-	require.EqualValues(t, 7, items[0].RunID)
+	require.Len(t, items, 5)
+	require.EqualValues(t, 6, items[0].RunID)
 	require.False(t, items[0].Listed, "missing is retained, not confirmed complete or deleted")
-	require.EqualValues(t, 9, items[2].RunID)
-	require.True(t, items[2].Listed)
-	require.NotEmpty(t, items[2].RunBody)
+	require.EqualValues(t, 9, items[3].RunID)
+	require.True(t, items[3].Listed)
+	require.NotEmpty(t, items[3].RunBody)
 	_, listingErr = CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), goodFetch)
 	require.NoError(t, listingErr)
 	require.Equal(t, 2, listingCalls, "sealed same-task enumeration is idempotent")

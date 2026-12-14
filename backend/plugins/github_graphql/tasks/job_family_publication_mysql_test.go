@@ -144,6 +144,10 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 		}
 		restCalls.Add(1)
 		switch r.URL.Path {
+		case "/repositories/100/actions/runs/999":
+			w.WriteHeader(404)
+		case "/repositories/100/actions/runs/1":
+			_, _ = w.Write([]byte(fullRun))
 		case "/repositories/100":
 			_, _ = w.Write([]byte(`{"id":100,"full_name":"owner/repo"}`))
 		case "/rate_limit":
@@ -285,6 +289,17 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	var replayed jobsnapshot.Record
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed, "restart cannot advance a completed family's generation or observation")
+	// Legacy identity lookup spends the shared durable budget and checkpoints
+	// only metadata. It does not change already published run/Jobs or evidence.
+	unknownID := input.Identity
+	unknownID.Attempt, unknownID.Suite, unknownID.SuiteNode = 0, 0, ""
+	recovered, known, lookupErr := jobsnapshot.RecoverRunIdentity(context.Background(), db, driver.publication.Lease, unknownID, endpoint, httpClient, time.Second, 5000)
+	require.NoError(t, lookupErr)
+	require.True(t, known)
+	require.Equal(t, 2, recovered.Attempt)
+	require.Nil(t, db.First(&replayed))
+	require.Equal(t, retained, replayed)
+	require.NoError(t, jobsnapshot.CompleteProbe(context.Background(), db, driver.publication.Lease, recovered))
 	// An unlisted ID lacking an observed attempt must withhold success, while
 	// keeping the healthy family's rows. No fabricated API identity is used.
 	require.Nil(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))

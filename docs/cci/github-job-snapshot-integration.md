@@ -73,3 +73,13 @@ CCI #3975 / DevLake #17。起動受付・collectorの組込みを実装中。以
 観測APIの `unsuccessfulTasks` は独立した失敗を数える診断用の値であり、後続処理の実行証拠ではない。終了処理が付けた `Not started: receipt pipeline terminated` を持ち、`TASK_CANCELLED`・開始時刻なし・subtask行なしの全条件を満たすtaskだけは除外する。GitHub取得不能のため未着手となったDORA/refdiffが、取得不能理由の表示を妨げないようにするためである。開始済み取消、通常の失敗、subtask実行証拠あり、別の取消理由は引き続き数える。ユーザーによる収集取消は従来どおりAPIが拒否する。
 
 未着手taskを除外してもreceiptは失敗のままであり、DORAの計算・公開を許可する根拠にはならない。MySQL回帰では、実際の終了処理によるCREATEDからCANCELLEDへの遷移、GitHub finalizerの型付き失敗、後続DORA/refdiff、同一stageの追加失敗を一緒に検証する。
+
+## 2026-12-15 実装の接続
+
+CCI #3986 と組み合わせ、対象別の読取り・再確認 API、耐久 FIFO と repository 別の時間窓配分、再出現の検知、scope 削除時の清掃を追加した。再確認は照会時刻だけを変更し、通常の receipt 再試行を使う。予算、前回正常値、不変観測は消さない。
+
+旧 Run の attempt/suite 不足には、同じ認証 transport・耐久予算内で stable repository/run ID のメタデータ照会を行う。日時不明の ID もローカル workset に含めるが、HTTP は同じ上限内に留める。取得できた識別情報は候補に保存するだけで、正確な attempt の全 Jobs と親の前後検証を通るまで公開しない。404/403 は欠損の確定にも空の成功にもせず、未確認のまま保持する。公開済みデータを消して移行を成功させない。
+
+新規受付は `githubRunFamilies: 1` の capability と CCI の明示要求が一致する場合だけ新 plan へ切り替える。capability は既定 false のフラグと全関連テーブル・列の存在を確認する。旧クライアント、REST plan、部分 plan を自動移行しない。切替済み scope の旧 writer 拒否は維持する。
+
+CCI は FULL の固定期間、完了 receipt、実 task/subtask、封印 workset、不変観測、最新 attempt の完全公開を照合して計算候補にも証拠を保持する。DORA が参照する保持履歴まで今回の完全公開と照合できない場合は公開を保留する。これは数値表示の受入成功を意味しない。正式マージ SHA、配備順、UI 通し受入と性能は実行結果を別途確認する。

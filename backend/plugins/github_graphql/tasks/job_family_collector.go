@@ -127,7 +127,7 @@ func (c *runFamilyCollector) CollectRuns(ctx plugin.SubTaskContext) errors.Error
 		return errors.Convert(collectErr)
 	}
 	c.work = &work
-	c.incomplete = work.UnknownDateCount
+	c.incomplete = 0 // selected undated IDs are counted once by bounded recovery
 	return nil
 }
 
@@ -180,6 +180,13 @@ func (c *runFamilyCollector) CollectJobs(ctx plugin.SubTaskContext) errors.Error
 					return lookupErr
 				}
 				if !known {
+					var recoveryErr error
+					id, known, recoveryErr = jobsnapshot.RecoverRunIdentity(ctx.GetContext(), c.publication.DB, c.publication.Lease, id, c.publication.RESTEndpoint, c.publication.RESTClient, c.publication.RESTTimeout, c.publication.RESTLimit)
+					if recoveryErr != nil {
+						return errors.Convert(recoveryErr)
+					}
+				}
+				if !known {
 					c.incomplete++
 					continue
 				}
@@ -230,6 +237,9 @@ func (c *runFamilyCollector) CollectJobs(ctx plugin.SubTaskContext) errors.Error
 			c.incomplete += int64(len(outcome.Unavailable) + len(outcome.Deferred))
 		}
 	}
+	if err := jobsnapshot.RefreshUnknownDates(ctx.GetContext(), c.publication.DB, c.publication.Lease); err != nil {
+		return err
+	}
 	c.jobsDone = true
 	return nil
 }
@@ -275,9 +285,19 @@ func (c *runFamilyCollector) missingIdentity(item jobsnapshot.RunWorkItem) (jobs
 		id.Attempt, id.Suite, id.SuiteNode = snapshot.Attempt, snapshot.Suite, snapshot.SuiteNode
 	}
 	if len(item.RunBody) > 0 {
-		var candidate models.GithubRun
-		if json.Unmarshal(item.RunBody, &candidate) == nil && int64(candidate.ID) == item.RunID && candidate.RunAttempt > id.Attempt {
-			id.Attempt, id.Suite, id.SuiteNode = candidate.RunAttempt, candidate.CheckSuiteID, candidate.CheckSuiteNodeID
+		var candidate struct {
+			ID         int64  `json:"id"`
+			Attempt    int    `json:"run_attempt"`
+			Suite      int64  `json:"check_suite_id"`
+			SuiteNode  string `json:"check_suite_node_id"`
+			Repository struct {
+				ID       int64  `json:"id"`
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+		}
+		if json.Unmarshal(item.RunBody, &candidate) == nil && candidate.ID == item.RunID && candidate.Repository.ID == lease.RepositoryID && candidate.Attempt >= id.Attempt {
+			id.Attempt, id.Suite, id.SuiteNode = candidate.Attempt, candidate.Suite, candidate.SuiteNode
+			id.Repository = candidate.Repository.FullName
 		}
 	}
 	return id, jobsnapshot.ValidateJobs(id, []jobsnapshot.Job{}) == nil, nil
