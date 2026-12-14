@@ -98,6 +98,21 @@ func TestRunFamilyMysqlAtomicReplacementAndMissingRetention(t *testing.T) {
 		require.Equal(t, "commit-a", relation.CommitSha)
 	}
 	checkFamily(1001)
+	// The GraphQL path must retain the exact same tool/domain identity, not
+	// require a fabricated Actions job ID or erase its real GraphQL node ID.
+	graph := complete
+	graph.Jobs = append([]Job{}, complete.Jobs...)
+	graph.Jobs[0].Source, graph.Jobs[0].NodeID = "GRAPHQL", "check-node-1001"
+	graph.Jobs[0].ID, graph.Jobs[0].RunAttempt, graph.Jobs[0].CheckRunURL = 0, 0, ""
+	graph.ObservedAt = observed.Add(time.Minute)
+	require.Nil(t, saveStorageFixture(db, graph, 10, 20, publish))
+	checkFamily(1001)
+	var graphJob models.GithubJob
+	require.Nil(t, db.First(&graphJob))
+	require.Equal(t, "check-node-1001", graphJob.NodeID)
+	require.Nil(t, db.All(&tasks))
+	require.Len(t, tasks, 1)
+	require.Equal(t, "github:GithubJob:52:11:1001", tasks[0].Id)
 	absent := Snapshot{Identity: fixture, State: SourceUnavailable, ObservedAt: observed.Add(time.Hour)}
 	require.Nil(t, saveStorageFixture(db, absent, 11, 21, publish))
 	checkFamily(1001)
