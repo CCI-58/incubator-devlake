@@ -244,5 +244,15 @@ func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
 	require.NoError(t, database.Exec("UPDATE _tool_github_reprobe_budgets SET started_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 2 HOUR)").Error)
 	ok, e = reserveProbe(restarted, 52, "next", 320, &a, &started)
 	require.Nil(t, e)
-	require.True(t, ok, "unserved target becomes the next FIFO head")
+	require.False(t, ok, "a new request must respect the expired identity target's older priority")
+	identity := a
+	identity.Run, identity.Attempt = 10, 0
+	identityStarted := false
+	ok, e = reserveProbe(restarted, 52, "next", 320, &identity, &identityStarted)
+	require.Nil(t, e)
+	require.True(t, ok, "the expired identity target is eligible again in a different request")
+	require.False(t, started, "a refused target has not started consuming its turn")
+	ok, e = reserveProbe(restarted, 52, "next", 320, &a, &started)
+	require.Nil(t, e)
+	require.True(t, ok, "after the older target rotates, the unserved target becomes the FIFO head")
 }
