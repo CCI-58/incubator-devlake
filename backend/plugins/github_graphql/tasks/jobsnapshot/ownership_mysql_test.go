@@ -86,6 +86,13 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.Nil(t, db.Create(&pipeline))
 	require.Nil(t, db.Create(&task))
 	lease := Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 52, RepositoryID: 100, OptionsHash: hash, Principal: PrincipalHash(connection.Endpoint, connection.Token)}
+	require.NoError(t, database.Exec("DELETE FROM _devlake_cci_collection_receipts").Error)
+	_, receiptErr := AcquireScope(context.Background(), db, lease)
+	require.NotNil(t, receiptErr, "native cron/UI pipelines cannot acquire a CCI receipt lease")
+	scopeCount, countErr := db.Count(dal.From(&ScopeFence{}))
+	require.Nil(t, countErr)
+	require.Zero(t, scopeCount, "missing receipt must fail before scope/data mutations")
+	require.NoError(t, database.Exec("INSERT INTO _devlake_cci_collection_receipts VALUES('22222222-2222-4222-8222-222222222222',159,10,false)").Error)
 	owned, err := AcquireScope(context.Background(), db, lease)
 	require.Nil(t, err)
 	j := job(1)
@@ -97,8 +104,18 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.Nil(t, SaveRESTProgress(context.Background(), db, owned, progress))
 	// Seed the known union before upstream enumeration. A disappeared legacy
 	// run and a checkpoint-only run must survive an empty/new listing.
-	require.Nil(t, db.Create(&githubModels.GithubRun{ConnectionId: 52, RepoId: 100, ID: 7, RunAttempt: 1, Status: "completed"}))
+	require.Nil(t, db.Create(&githubModels.GithubRun{ConnectionId: 52, RepoId: 100, ID: 7, RunAttempt: 1, Status: "completed", GithubCreatedAt: &listingStart}))
 	require.Nil(t, db.Create(&Record{Connection: 52, RepositoryID: 100, Run: 8, Attempt: 1, State: string(SourceUnavailable), ObservedAt: observed}))
+	before, upper := listingStart.Add(-time.Second), listingStart.Add(time.Second)
+	for _, row := range []githubModels.GithubRun{
+		{ConnectionId: 52, RepoId: 100, ID: 4, GithubCreatedAt: &before},
+		{ConnectionId: 52, RepoId: 100, ID: 5, GithubCreatedAt: &upper},
+		{ConnectionId: 52, RepoId: 100, ID: 6},
+	} {
+		require.Nil(t, db.Create(&row))
+	}
+	// A candidate from an older period is retained physically, not reselected.
+	require.Nil(t, db.Create(&RunWorkItem{Connection: 52, RepositoryID: 100, RunID: 4, Selected: true, CandidateCreatedAt: &before, RunBody: []byte(`{"id":4}`)}))
 	listingCalls := 0
 	brokenFetch := listingFetch(t, func(context.Context, string, url.Values) (int, []byte, error) {
 		listingCalls++
@@ -109,7 +126,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	_, readErr := ReadRunWorkset(context.Background(), db, owned, 0, 10)
 	require.NotNil(t, readErr, "failed enumeration cannot become coverage")
 	var stagedIDs []int64
-	require.Nil(t, db.Pluck("run_id", &stagedIDs, dal.From(&RunWorkItem{}), dal.Orderby("run_id ASC")))
+	require.Nil(t, db.Pluck("run_id", &stagedIDs, dal.From(&RunWorkItem{}), dal.Where("selected=?", true), dal.Orderby("run_id ASC")))
 	require.Equal(t, []int64{7, 8, 11}, stagedIDs, "known tool, gap and checkpoint-only IDs are retained before HTTP")
 	goodFetch := listingFetch(t, func(context.Context, string, url.Values) (int, []byte, error) {
 		listingCalls++
@@ -118,6 +135,14 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	work, listingErr := CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), goodFetch)
 	require.NoError(t, listingErr)
 	require.True(t, work.Sealed)
+	require.EqualValues(t, 1, work.UnknownDateCount, "undated history is explicit uncertainty, not thousands of remote probes")
+	var retained RunWorkItem
+	require.Nil(t, db.First(&retained, dal.Where("run_id=?", 4)))
+	require.False(t, retained.Selected)
+	require.NotEmpty(t, retained.RunBody)
+	toolCount, toolErr := db.Count(dal.From(&githubModels.GithubRun{}))
+	require.Nil(t, toolErr)
+	require.EqualValues(t, 4, toolCount, "period selection must not delete legacy history")
 	require.EqualValues(t, 1, work.Count, "only newly listed rows count as enumeration")
 	items, readErr := ReadRunWorkset(context.Background(), dalgorm.NewDalgorm(database), owned, 0, 10)
 	require.Nil(t, readErr)

@@ -117,15 +117,16 @@ type jobRESTCandidate20261214 struct {
 func (jobRESTCandidate20261214) TableName() string { return "_tool_github_rest_candidates" }
 
 type jobRunWorkset20261214 struct {
-	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
-	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
-	Task         uint64
-	Request      string `gorm:"type:varchar(36)"`
-	From         time.Time
-	Until        time.Time
-	Sealed       bool
-	Count        int64
-	Digest       string `gorm:"type:varchar(64)"`
+	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
+	Task             uint64
+	Request          string `gorm:"type:varchar(36)"`
+	From             time.Time
+	Until            time.Time
+	Sealed           bool
+	Count            int64
+	UnknownDateCount int64
+	Digest           string `gorm:"type:varchar(64)"`
 }
 
 func (jobRunWorkset20261214) TableName() string { return "_tool_github_run_worksets" }
@@ -136,11 +137,13 @@ func (jobRunWorkset20261214) TableName() string { return "_tool_github_run_works
 // This stores at most one candidate body per run, not a payload per collection.
 // Normal run/Jobs/domain data stays in place until fenced atomic publication.
 type jobRunWorkItem20261214 struct {
-	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
-	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
-	RunID        int64  `gorm:"primaryKey;autoIncrement:false"`
-	Listed       bool
-	RunBody      []byte `gorm:"type:longblob"`
+	Connection         uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID       int64  `gorm:"primaryKey;autoIncrement:false"`
+	RunID              int64  `gorm:"primaryKey;autoIncrement:false"`
+	Listed             bool
+	Selected           bool
+	CandidateCreatedAt *time.Time
+	RunBody            []byte `gorm:"type:longblob"`
 }
 
 func (jobRunWorkItem20261214) TableName() string { return "_tool_github_run_work_items" }

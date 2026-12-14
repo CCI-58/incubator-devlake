@@ -30,15 +30,16 @@ import (
 // proof. Only its current owner may stage/seal it. Next owners reuse the work
 // storage; successful metric proofs must live separately from this mutable row.
 type RunWorkset struct {
-	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
-	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
-	Task         uint64
-	Request      string `gorm:"type:varchar(36)"`
-	From         time.Time
-	Until        time.Time
-	Sealed       bool
-	Count        int64
-	Digest       string `gorm:"type:varchar(64)"`
+	Connection       uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID     int64  `gorm:"primaryKey;autoIncrement:false"`
+	Task             uint64
+	Request          string `gorm:"type:varchar(36)"`
+	From             time.Time
+	Until            time.Time
+	Sealed           bool
+	Count            int64
+	UnknownDateCount int64  // retained legacy runs with no provable period; never assume coverage
+	Digest           string `gorm:"type:varchar(64)"`
 }
 
 func (RunWorkset) TableName() string { return "_tool_github_run_worksets" }
@@ -49,11 +50,13 @@ func (RunWorkset) TableName() string { return "_tool_github_run_worksets" }
 // This stores at most one candidate body per run, not a payload per collection.
 // Normal run/Jobs/domain data stays in place until fenced atomic publication.
 type RunWorkItem struct {
-	Connection   uint64 `gorm:"primaryKey;autoIncrement:false"`
-	RepositoryID int64  `gorm:"primaryKey;autoIncrement:false"`
-	RunID        int64  `gorm:"primaryKey;autoIncrement:false"`
-	Listed       bool
-	RunBody      []byte `gorm:"type:longblob"`
+	Connection         uint64 `gorm:"primaryKey;autoIncrement:false"`
+	RepositoryID       int64  `gorm:"primaryKey;autoIncrement:false"`
+	RunID              int64  `gorm:"primaryKey;autoIncrement:false"`
+	Listed             bool
+	Selected           bool
+	CandidateCreatedAt *time.Time
+	RunBody            []byte `gorm:"type:longblob"`
 }
 
 func (RunWorkItem) TableName() string { return "_tool_github_run_work_items" }
@@ -137,23 +140,36 @@ func beginRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until t
 	if err := tx.CreateOrUpdate(&work); err != nil {
 		return RunWorkset{}, err
 	}
-	// Preserve prior candidates/unknown-date runs for reconciliation. They are
-	// never silently discarded by a new period or a failed pagination attempt.
-	if err := tx.UpdateColumn(&RunWorkItem{}, "listed", false, worksetWhere(lease)); err != nil {
+	// Rebuild membership, not payloads. Out-of-period history remains stored,
+	// but is not returned to the collection driver as a missing run.
+	if err := tx.UpdateColumns(&RunWorkItem{}, []dal.DalSet{{ColumnName: "listed", Value: false}, {ColumnName: "selected", Value: false}}, worksetWhere(lease)); err != nil {
 		return RunWorkset{}, err
 	}
-	// One DB-side union avoids loading every historical run or Jobs payload into
-	// memory. Source-control and scope locks exclude another owned publisher.
-	// The legacy purge path must be bypassed by the driver using this workset.
-	query := `INSERT INTO _tool_github_run_work_items (connection,repository_id,run_id,listed)
- SELECT ?,?,known.run_id,false FROM (
- SELECT id AS run_id FROM _tool_github_runs WHERE connection_id=? AND repo_id=?
- UNION SELECT run AS run_id FROM _tool_github_job_snapshots WHERE connection=? AND repository_id=?
+	unknown, err := tx.Count(dal.From("_tool_github_runs"), dal.Where("connection_id=? AND repo_id=? AND github_created_at IS NULL", lease.Connection, lease.RepositoryID))
+	if err != nil {
+		return RunWorkset{}, err
+	}
+	work.UnknownDateCount = unknown
+	if err := tx.UpdateAllColumn(&work); err != nil {
+		return RunWorkset{}, err
+	}
+	// Unresolved gaps and checkpoints retain their own bounded reprobe policy.
+	// Interrupted list candidates survive only in their creation-time range.
+	query := `INSERT INTO _tool_github_run_work_items (connection,repository_id,run_id,listed,selected)
+ SELECT ?,?,known.run_id,false,true FROM (
+ SELECT id AS run_id FROM _tool_github_runs WHERE connection_id=? AND repo_id=? AND github_created_at>=? AND github_created_at<?
+ UNION SELECT run AS run_id FROM _tool_github_job_snapshots WHERE connection=? AND repository_id=? AND state=?
  UNION SELECT run AS run_id FROM _tool_github_rest_candidates WHERE connection=? AND repository_id=?
- ) AS known WHERE NOT EXISTS (
- SELECT 1 FROM _tool_github_run_work_items AS previous
- WHERE previous.connection=? AND previous.repository_id=? AND previous.run_id=known.run_id)`
-	if err := tx.Exec(query, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID); err != nil {
+ UNION SELECT run_id FROM _tool_github_run_work_items WHERE connection=? AND repository_id=? AND candidate_created_at>=? AND candidate_created_at<?
+ ) AS known WHERE true`
+	if tx.Dialect() == "postgres" {
+		query += " ON CONFLICT (connection,repository_id,run_id) DO UPDATE SET selected=true"
+	} else {
+		query += " ON DUPLICATE KEY UPDATE selected=true"
+	}
+	if err := tx.Exec(query, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID, from, until,
+		lease.Connection, lease.RepositoryID, string(SourceUnavailable), lease.Connection, lease.RepositoryID,
+		lease.Connection, lease.RepositoryID, from, until); err != nil {
 		return RunWorkset{}, err
 	}
 	if ctx.Err() != nil {
@@ -188,7 +204,7 @@ func stageRunWorkset(ctx context.Context, db dal.Dal, lease Lease, rows []json.R
 		if len(body) > 16*1024*1024 || size > 32*1024*1024 || json.Unmarshal(body, &run) != nil || run.ID <= 0 || run.Repository.ID != lease.RepositoryID || run.CreatedAt.Before(work.From) || !run.CreatedAt.Before(work.Until) {
 			return errors.BadInput.New("invalid GitHub staged run")
 		}
-		item := RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: run.ID, Listed: true, RunBody: body}
+		item := RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: run.ID, Listed: true, Selected: true, CandidateCreatedAt: &run.CreatedAt, RunBody: body}
 		if err := tx.CreateOrUpdate(&item); err != nil {
 			return err
 		}
@@ -200,7 +216,9 @@ func stageRunWorkset(ctx context.Context, db dal.Dal, lease Lease, rows []json.R
 }
 
 // ReadRunWorkset returns bounded keyset pages only after complete enumeration.
-// Unlisted items must still be reconciled against their last normal snapshot or
+// Only current-period runs, unresolved gaps and candidates are returned.
+// UnknownDateCount must withhold coverage without turning undated history into
+// an unbounded remote scan. Unlisted selected items reconcile their snapshot or
 // tool rows; they cannot be skipped or treated as successful zero-job runs.
 func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, limit int) ([]RunWorkItem, errors.Error) {
 	if db == nil || after < 0 || limit < 1 || limit > 100 {
@@ -218,7 +236,7 @@ func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, l
 	if work.Task != lease.Task || work.Request != lease.Request || !work.Sealed {
 		return nil, errors.Default.New("GitHub run enumeration is incomplete")
 	}
-	cursor, err := tx.Cursor(dal.From(&RunWorkItem{}), worksetWhere(lease), dal.Where("run_id>?", after), dal.Orderby("run_id ASC"), dal.Limit(limit))
+	cursor, err := tx.Cursor(dal.From(&RunWorkItem{}), worksetWhere(lease), dal.Where("run_id>? AND selected=?", after, true), dal.Orderby("run_id ASC"), dal.Limit(limit))
 	if err != nil {
 		return nil, err
 	}
