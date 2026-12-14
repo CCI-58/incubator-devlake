@@ -68,6 +68,13 @@ func Run(ctx plugin.SubTaskContext, pipeline, task uint64, entry plugin.SubTaskE
 		event = "SUBTASK_FAILED"
 	}
 	recorded := j.emit(j.base, event)
+	// Keep the ordinary failure event for existing consumers. An additional
+	// typed observation lets a new consumer distinguish known source gaps from
+	// unknown failures without parsing error text. Missing either write can
+	// never certify this outcome, and no writer-termination claim is made here.
+	if err != nil && recorded == nil && err.As(errors.SourceIncomplete) != nil {
+		recorded = j.emit(j.base, "SUBTASK_SOURCE_INCOMPLETE")
+	}
 	if err != nil {
 		return err
 	}

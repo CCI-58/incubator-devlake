@@ -244,7 +244,7 @@ func (c *runFamilyCollector) Finalize(ctx plugin.SubTaskContext) errors.Error {
 		return err
 	}
 	if c.incomplete != 0 {
-		return errors.Default.New(fmt.Sprintf("CCI_GITHUB_SOURCE_INCOMPLETE: %d run families remain unconfirmed; prior data retained", c.incomplete))
+		return errors.SourceIncomplete.New(fmt.Sprintf("CCI_GITHUB_SOURCE_INCOMPLETE: %d run families remain unconfirmed; prior data retained", c.incomplete))
 	}
 	return nil
 }
