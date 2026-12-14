@@ -34,11 +34,12 @@ import (
 // permission to calculate metrics. GenerationCurrent is a point-in-time generation check;
 // the CCI consumer must recheck it under its existing calculation/source fence.
 type GithubFamilyObservationView struct {
-	Task              uint64    `json:"task"`
-	Hash              string    `json:"hash"`
-	Payload           string    `json:"payload"`
-	RecordedAt        time.Time `json:"recordedAt"`
-	GenerationCurrent bool      `json:"generationCurrent"`
+	Task              uint64                       `json:"task"`
+	Hash              string                       `json:"hash"`
+	Payload           string                       `json:"payload"`
+	RecordedAt        time.Time                    `json:"recordedAt"`
+	GenerationCurrent bool                         `json:"generationCurrent"`
+	Execution         []GithubFamilyStageExecution `json:"execution"`
 }
 
 type GithubFamilyObservationPage struct {
@@ -106,7 +107,12 @@ func ReadGithubFamilyObservations(instance, request string, after uint64) (Githu
 		if err := db.First(&task, dal.Where("id=?", record.Task)); err != nil {
 			return empty, err
 		}
-		if _, err := validateGithubObservation(record, task, *pipeline, receipt); err != nil {
+		payload, err := validateGithubObservation(record, task, *pipeline, receipt)
+		if err != nil {
+			return empty, err
+		}
+		execution, err := readGithubFamilyJournal(task, payload)
+		if err != nil {
 			return empty, err
 		}
 		var scope struct {
@@ -119,7 +125,7 @@ func ReadGithubFamilyObservations(instance, request string, after uint64) (Githu
 			return empty, err
 		}
 		result.Items = append(result.Items, GithubFamilyObservationView{Task: record.Task, Hash: record.Hash,
-			Payload: record.Payload, RecordedAt: record.RecordedAt,
+			Payload: record.Payload, RecordedAt: record.RecordedAt, Execution: execution,
 			GenerationCurrent: scope.Instance == record.Instance && scope.Request == record.Request && scope.Task == record.Task && scope.Generation == record.Generation})
 		size += len(record.Payload)
 	}

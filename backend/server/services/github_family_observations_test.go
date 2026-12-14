@@ -23,6 +23,7 @@ import (
 	"fmt"
 	contextimpl "github.com/apache/incubator-devlake/impls/context"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
+	"github.com/google/uuid"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"os"
@@ -135,7 +136,7 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 	db = dalgorm.NewDalgorm(g)
 	basicRes = contextimpl.NewDefaultBasicRes(nil, nil, db)
 	t.Cleanup(func() { db, basicRes = old, oldRes })
-	tables := []interface{}{&models.Pipeline{}, &models.DbPipelineLabel{}, &models.Task{}, &models.Subtask{}, &collectionReceiptRow{}, &collectionInstance{}, &githubfamilies.Observation{}, &githubObservationScopeFixture{}}
+	tables := []interface{}{&models.Pipeline{}, &models.DbPipelineLabel{}, &models.Task{}, &models.Subtask{}, &collectionReceiptRow{}, &collectionInstance{}, &githubfamilies.Observation{}, &githubObservationScopeFixture{}, &models.CollectionObservation{}}
 	require.NoError(t, g.Migrator().DropTable(tables...))
 	require.NoError(t, g.AutoMigrate(tables...))
 	t.Cleanup(func() {
@@ -154,7 +155,11 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 			Subtasks: githubfamilies.RequiredStages(), Options: map[string]interface{}{"connectionId": 1, "githubId": id, githubfamilies.Option: 1}}
 		task.ID, task.CreatedAt = id, stamp
 		require.NoError(t, g.Create(&task).Error)
-		for _, name := range task.Subtasks {
+		for i, name := range task.Subtasks {
+			attempt := uuid.NewString()
+			for j, event := range []string{"SUBTASK_STARTED", "SUBTASK_SUCCEEDED"} {
+				require.NoError(t, g.Create(&models.CollectionObservation{FormatVersion: 1, ID: uuid.NewString(), AttemptID: attempt, PipelineID: 10, TaskID: id, Plugin: "github_graphql", Subtask: name, Event: event, FullSync: true, RecordedAt: stamp.Add(time.Duration(i*2+j) * time.Minute)}).Error)
+			}
 			require.NoError(t, g.Create(&models.Subtask{TaskID: id, Name: name, BeganAt: &stamp, FinishedAt: &finished}).Error)
 		}
 		options, e := json.Marshal(task.Options)
@@ -178,6 +183,7 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 	require.Len(t, first.Items, 25)
 	require.Equal(t, uint64(25), first.NextTask)
 	require.True(t, first.Items[0].GenerationCurrent)
+	require.Len(t, first.Items[0].Execution, 7)
 	last, readErr := ReadGithubFamilyObservations(instance, request, first.NextTask)
 	require.NoError(t, readErr)
 	require.Len(t, last.Items, 1)
