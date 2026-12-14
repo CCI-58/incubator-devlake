@@ -189,6 +189,21 @@ func TestReceiptGithubObservationReadMysql(t *testing.T) {
 	require.Len(t, last.Items, 1)
 	require.Equal(t, uint64(26), last.Items[0].Task)
 	require.Zero(t, last.NextTask)
+	require.Zero(t, last.UnsuccessfulTasks)
+	// Failures outside the observation page/plugin must not disappear from diagnostics.
+	for _, plugin := range []string{"github_graphql", "jira", "sonarqube"} {
+		extra := models.Task{Plugin: plugin, PipelineId: 10, Status: models.TASK_FAILED, FinishedAt: &finished}
+		require.NoError(t, g.Create(&extra).Error)
+		require.NoError(t, g.Model(&models.Pipeline{}).Where("id=?", 10).Updates(map[string]interface{}{"status": models.TASK_FAILED, "total_tasks": 27}).Error)
+		mixed, mixedErr := ReadGithubFamilyObservations(instance, request, 25)
+		require.NoError(t, mixedErr)
+		require.EqualValues(t, 1, mixed.UnsuccessfulTasks)
+		require.False(t, mixed.Receipt.Succeeded)
+		require.Len(t, mixed.Items, 1)
+		require.NoError(t, g.Delete(&extra).Error)
+	}
+	require.NoError(t, g.Model(&models.Pipeline{}).Where("id=?", 10).Updates(map[string]interface{}{"status": models.TASK_COMPLETED, "total_tasks": 26}).Error)
+
 	require.NoError(t, g.Model(&githubObservationScopeFixture{}).Where("repository_id=?", 26).Update("generation", 8).Error)
 	stale, readErr := ReadGithubFamilyObservations(instance, request, 25)
 	require.NoError(t, readErr)

@@ -43,10 +43,11 @@ type GithubFamilyObservationView struct {
 }
 
 type GithubFamilyObservationPage struct {
-	Protocol int                           `json:"protocol"`
-	Receipt  CollectionReceipt             `json:"receipt"`
-	Items    []GithubFamilyObservationView `json:"items"`
-	NextTask uint64                        `json:"nextTask"`
+	UnsuccessfulTasks int64                         `json:"unsuccessfulTasks"`
+	Protocol          int                           `json:"protocol"`
+	Receipt           CollectionReceipt             `json:"receipt"`
+	Items             []GithubFamilyObservationView `json:"items"`
+	NextTask          uint64                        `json:"nextTask"`
 }
 
 // ReadGithubFamilyObservations never starts a collection or invents a receipt.
@@ -93,7 +94,13 @@ func ReadGithubFamilyObservations(instance, request string, after uint64) (Githu
 	if err := db.All(&records, dal.Where("request=? AND task>?", request, after), dal.Orderby("task ASC"), dal.Limit(26)); err != nil {
 		return empty, err
 	}
-	result := GithubFamilyObservationPage{Protocol: 1, Receipt: receipt, Items: []GithubFamilyObservationView{}}
+	// Count the entire drained pipeline, not just this page or GitHub tasks.
+	// Also retain generic failure for partial/cancelled tasks or inconsistent subtasks.
+	unsuccessful, err := db.Count(dal.From(&models.Task{}), dal.Where("pipeline_id=? AND (status<>? OR NOT EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id) OR EXISTS (SELECT 1 FROM _devlake_subtasks s WHERE s.task_id=_devlake_tasks.id AND (s.is_failed IS NULL OR s.is_failed<>0)))", row.Pipeline, models.TASK_COMPLETED))
+	if err != nil {
+		return empty, err
+	}
+	result := GithubFamilyObservationPage{Protocol: 1, Receipt: receipt, Items: []GithubFamilyObservationView{}, UnsuccessfulTasks: unsuccessful}
 	size := 0
 	for i, record := range records {
 		if i == 25 || size+len(record.Payload) > 1024*1024 {
