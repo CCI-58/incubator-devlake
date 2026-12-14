@@ -18,6 +18,7 @@ limitations under the License.
 package services
 
 import (
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"os"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ import (
 
 func snapshotPlan(version int, repository int64) models.PipelinePlan {
 	options := map[string]interface{}{"connectionId": 52, "githubId": repository}
-	subtasks := []string{"collectRuns", "extractRuns", "collectJobs", "extractJobs", "convertRuns", "convertJobs"}
+	subtasks := githubfamilies.RequiredStages()[:6]
 	if version != 0 {
 		options[githubSnapshotOption] = version
 		subtasks = append(subtasks, githubSnapshotFinalizer)
@@ -96,7 +97,7 @@ func TestReceiptGithubSnapshotAdmissionMysql(t *testing.T) {
 	_, err = checkGithubSnapshotPlan(database, snapshotPlan(0, 101), false, false)
 	require.Nil(t, err, "another repository keeps native cron")
 	unrelated := snapshotPlan(0, 100)
-	unrelated[0][0].Subtasks = []string{"collectIssues", "convertIssues"}
+	unrelated[0][0].Subtasks = []string{"Collect Issues", "Convert Issues"}
 	_, err = checkGithubSnapshotPlan(database, unrelated, false, false)
 	require.Nil(t, err, "unrelated entities keep their old path")
 	// A finished DB status is insufficient while an execution writer still exists.

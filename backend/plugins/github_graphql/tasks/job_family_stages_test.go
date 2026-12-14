@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"context"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"testing"
 
 	"github.com/apache/incubator-devlake/core/errors"
@@ -82,4 +83,14 @@ func TestBatchJobsSnapshotStagesNeverFallBackToLegacyPurges(t *testing.T) {
 	require.NotNil(t, FinalizeGithubRunFamilies(ctx))
 	require.False(t, FinalizeGithubRunFamiliesMeta.Required)
 	require.False(t, FinalizeGithubRunFamiliesMeta.EnabledByDefault)
+}
+
+func TestBatchJobsSnapshotAdmissionNamesMatchExecutableMetadata(t *testing.T) {
+	actual := []string{CollectRunsMeta.Name, ExtractRunsMeta.Name, CollectJobsMeta.Name, ExtractJobsMeta.Name, ConvertRunsMeta.Name, ConvertJobsMeta.Name, FinalizeGithubRunFamiliesMeta.Name}
+	require.Equal(t, githubfamilies.RequiredStages(), actual)
+	for _, name := range actual {
+		require.True(t, githubfamilies.WritesRuns([]string{name}), name)
+	}
+	require.True(t, githubfamilies.WritesRuns([]string{githubTasks.CollectJobsMeta.Name}))
+	require.False(t, githubfamilies.WritesRuns([]string{CollectIssuesMeta.Name, ExtractIssuesMeta.Name}))
 }

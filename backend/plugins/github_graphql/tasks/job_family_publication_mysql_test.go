@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,7 +128,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	hash, err := jobsnapshot.OptionsHash(options)
 	require.NoError(t, err)
 	require.Nil(t, db.Create(&core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}))
-	require.Nil(t, db.Create(&core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options, Subtasks: []string{"collectRuns", "extractRuns", "collectJobs", "extractJobs", "convertRuns", "convertJobs", "finalizeGithubRunFamilies"}}))
+	require.Nil(t, db.Create(&core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options, Subtasks: githubfamilies.RequiredStages()}))
 	lease := jobsnapshot.Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 1, RepositoryID: 100, OptionsHash: hash}
 
 	input, _ := familyFixture(t, 1, 1)

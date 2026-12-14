@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"github.com/apache/incubator-devlake/core/errors"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"github.com/apache/incubator-devlake/core/plugin"
 	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
 )
@@ -92,7 +93,7 @@ var ConvertJobsMeta = familyStage(githubTasks.ConvertJobsMeta, ConvertJobs)
 // must not prevent unrelated conversions, but must prevent task/pipeline success
 // and downstream DORA work.
 var FinalizeGithubRunFamiliesMeta = plugin.SubTaskMeta{
-	Name: "Finalize GitHub run families", EntryPoint: FinalizeGithubRunFamilies,
+	Name: githubfamilies.Finalizer, EntryPoint: FinalizeGithubRunFamilies,
 	EnabledByDefault: false, ForceRunOnResume: true,
 	Description: "Require complete receipt-bound GitHub run/Jobs publication",
 	DomainTypes: []string{plugin.DOMAIN_TYPE_CICD},

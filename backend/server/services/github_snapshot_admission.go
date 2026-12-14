@@ -19,6 +19,7 @@ package services
 
 import (
 	"encoding/json"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"strings"
 
 	"github.com/apache/incubator-devlake/core/config"
@@ -28,8 +29,8 @@ import (
 )
 
 const githubSnapshotScopeTable = "_tool_github_snapshot_scopes"
-const githubSnapshotOption = "cciJobSnapshotVersion"
-const githubSnapshotFinalizer = "finalizeGithubRunFamilies"
+const githubSnapshotOption = githubfamilies.Option
+const githubSnapshotFinalizer = githubfamilies.Finalizer
 
 // This is a projection of the plugin-owned migration, not another scope table.
 // A reservation survives request failure: reverting to legacy purges is unsafe.
@@ -50,18 +51,7 @@ type githubSnapshotTask struct {
 	Repo       string `json:"repo"`
 }
 
-func githubWritesRuns(subtasks []string) bool {
-	if len(subtasks) == 0 {
-		return true
-	}
-	for _, s := range subtasks {
-		switch s {
-		case "collectRuns", "extractRuns", "collectJobs", "extractJobs", "convertRuns", "convertJobs":
-			return true
-		}
-	}
-	return false
-}
+func githubWritesRuns(subtasks []string) bool { return githubfamilies.WritesRuns(subtasks) }
 
 func githubSnapshotRequired() errors.Error {
 	return errors.HttpStatus(409).New("CCI_GITHUB_RECEIPT_REQUIRED: Run this connection's collection from the CCI data connections screen")
@@ -104,7 +94,10 @@ func checkGithubSnapshotPlan(database dal.Dal, plan models.PipelinePlan, receipt
 				if !receipt || value.Connection == 0 || value.Repository <= 0 {
 					return nil, githubSnapshotRequired()
 				}
-				wanted := map[string]bool{"collectRuns": false, "extractRuns": false, "collectJobs": false, "extractJobs": false, "convertRuns": false, "convertJobs": false, githubSnapshotFinalizer: false}
+				wanted := map[string]bool{}
+				for _, stage := range githubfamilies.RequiredStages() {
+					wanted[stage] = false
+				}
 				for _, s := range task.Subtasks {
 					if _, ok := wanted[s]; ok {
 						wanted[s] = true

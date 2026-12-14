@@ -19,6 +19,7 @@ package jobsnapshot
 
 import (
 	"encoding/json"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 
 	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/dal"
@@ -81,7 +82,7 @@ func validateFamilyTask(task core.Task) errors.Error {
 	for _, key := range task.Subtasks {
 		selected[key] = true
 	}
-	for _, key := range []string{"collectRuns", "extractRuns", "collectJobs", "extractJobs", "convertRuns", "convertJobs", "finalizeGithubRunFamilies"} {
+	for _, key := range githubfamilies.RequiredStages() {
 		if !selected[key] {
 			return errors.BadInput.New("GitHub family collection requires all publication stages and finalization")
 		}
