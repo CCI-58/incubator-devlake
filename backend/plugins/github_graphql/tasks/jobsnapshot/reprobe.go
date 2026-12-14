@@ -203,7 +203,7 @@ func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 		}
 		if !*started {
 			var head ProbeTarget
-			if err := tx.First(&head, dal.Where("connection=? AND repository_id=? AND next_probe<=?", connection, target.RepositoryID, now), dal.Orderby("priority_at ASC,run ASC"), dal.Lock(true, false)); err != nil {
+			if err := tx.First(&head, dal.Where("connection=? AND repository_id=? AND next_probe<=? AND (missing_last_request IS NULL OR missing_last_request<>?)", connection, target.RepositoryID, now, request), dal.Orderby("priority_at ASC,run ASC"), dal.Lock(true, false)); err != nil {
 				if tx.IsErrorNotFound(err) {
 					return refused()
 				}

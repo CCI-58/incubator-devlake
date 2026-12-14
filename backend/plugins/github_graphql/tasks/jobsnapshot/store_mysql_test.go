@@ -198,6 +198,9 @@ func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
 	db := dalgorm.NewDalgorm(database)
 	before := time.Now().UTC().Add(-time.Hour)
 	for _, target := range []ProbeTarget{
+		// Even after its delay elapsed, a confirmed unknown identity cannot
+		// occupy the head again in the same long-running collection.
+		{Connection: 52, RepositoryID: 100, Run: 10, Attempt: 0, PriorityAt: before.Add(-time.Hour), NextProbe: before, Missing: GapSchedule{LastRequest: "one"}},
 		{Connection: 52, RepositoryID: 100, Run: 11, Attempt: 1, PriorityAt: before, NextProbe: before},
 		{Connection: 52, RepositoryID: 100, Run: 12, Attempt: 1, PriorityAt: before.Add(time.Second), NextProbe: before},
 		{Connection: 52, RepositoryID: 101, Run: 13, Attempt: 1, PriorityAt: before, NextProbe: before},
