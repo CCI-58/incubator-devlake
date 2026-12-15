@@ -82,7 +82,7 @@ type CollectionReceipt struct {
 
 // resolve=true never starts work: a missing request becomes permanently RETIRED.
 // Late or duplicate POSTs can never create a second pipeline for this identity.
-func ResolveOrStartCollection(request string, blueprint uint64, resolve bool, instance string) (CollectionReceipt, errors.Error) {
+func ResolveOrStartCollection(request string, blueprint uint64, resolve bool, instance string, familyVersion ...int) (CollectionReceipt, errors.Error) {
 	var empty CollectionReceipt
 	actual, identityErr := CollectionInstanceID()
 	if identityErr != nil {
@@ -122,7 +122,7 @@ func ResolveOrStartCollection(request string, blueprint uint64, resolve bool, in
 		func(tx dal.Dal, pipeline uint64) errors.Error {
 			row.Pipeline = pipeline
 			return tx.Create(&row)
-		})
+		}, familyVersion...)
 	if err != nil {
 		return empty, err
 	}
@@ -226,10 +226,14 @@ func allowReceiptTaskStart(taskID uint64) errors.Error {
 	var receipt collectionReceiptRow
 	err = db.First(&receipt, dal.Where("pipeline = ?", task.PipelineId))
 	if db.IsErrorNotFound(err) {
-		return nil
+		_, admissionErr := checkGithubSnapshotPlan(db, models.PipelinePlan{{&models.PipelineTask{Plugin: task.Plugin, Subtasks: task.Subtasks, Options: task.Options}}}, false, githubSnapshotEnabled())
+		return admissionErr
 	}
 	if err != nil {
 		return err
+	}
+	if _, admissionErr := checkGithubSnapshotPlan(db, models.PipelinePlan{{&models.PipelineTask{Plugin: task.Plugin, Subtasks: task.Subtasks, Options: task.Options}}}, true, githubSnapshotEnabled()); admissionErr != nil {
+		return admissionErr
 	}
 	if receipt.CancelRequested {
 		if err := finishCancelledInterruptedTasks(task.PipelineId, false); err != nil {

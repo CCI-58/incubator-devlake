@@ -25,5 +25,9 @@ import (
 func All() []plugin.MigrationScript {
 	return []plugin.MigrationScript{
 		new(flushRawData),
+		new(addJobSnapshots),
+		new(addReprobeQueue),
+		new(addReprobeListing),
+		new(addIdentityGap),
 	}
 }

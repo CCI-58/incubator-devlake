@@ -19,6 +19,7 @@ package srvhelper
 
 import (
 	"fmt"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"reflect"
 	"sort"
 	"strings"
@@ -180,6 +181,11 @@ func (scopeSrv *ScopeSrvHelper[C, S, SC]) DeleteScope(scope *S, dataOnly bool) (
 				return errors.Conflict.New("Cannot delete the scope because it is referenced by blueprints")
 			}
 			errors.Must(tx.Delete(scope))
+		}
+		if scopeSrv.pluginName == "github" || scopeSrv.pluginName == "github_graphql" {
+			if err := githubfamilies.CleanupScope(tx, s.ScopeConnectionId(), s.ScopeId()); err != nil {
+				return err
+			}
 		}
 		// delete data
 		scopeSrv.deleteScopeData(s, tx)

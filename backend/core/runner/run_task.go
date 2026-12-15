@@ -19,6 +19,7 @@ package runner
 
 import (
 	gocontext "context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -400,7 +401,12 @@ func RunPluginSubTasks(
 // withCollectionJournal observes only persisted pipeline tasks. DirectRun and
 // plugin test helpers have no durable identity and retain their original behavior.
 func withCollectionJournal(basicRes context.BasicRes, task *models.Task, entry plugin.SubTaskEntryPoint) plugin.SubTaskEntryPoint {
-	if task.PipelineId == 0 || task.ID == 0 || (!basicRes.GetConfigReader().GetBool("CCI_COLLECTION_OBSERVATIONS_ENABLED") && task.Options[periodcoverage.Option] == nil) {
+	// Snapshot mode owns its execution by journal identity, just like explicit
+	// period collection. Do not require a second environment flag to make a
+	// versioned, receipt-bound task executable. Legacy tasks keep their defaults.
+	snapshotVersion, _ := json.Marshal(task.Options["cciJobSnapshotVersion"])
+	snapshot := task.Plugin == "github_graphql" && string(snapshotVersion) == "1"
+	if task.PipelineId == 0 || task.ID == 0 || (!basicRes.GetConfigReader().GetBool("CCI_COLLECTION_OBSERVATIONS_ENABLED") && task.Options[periodcoverage.Option] == nil && !snapshot) {
 		return entry
 	}
 	return func(ctx plugin.SubTaskContext) errors.Error {

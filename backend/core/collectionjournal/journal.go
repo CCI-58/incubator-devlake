@@ -68,10 +68,42 @@ func Run(ctx plugin.SubTaskContext, pipeline, task uint64, entry plugin.SubTaskE
 		event = "SUBTASK_FAILED"
 	}
 	recorded := j.emit(j.base, event)
+	// Keep the ordinary failure event for existing consumers. An additional
+	// typed observation lets a new consumer distinguish known source gaps from
+	// unknown failures without parsing error text. Missing either write can
+	// never certify this outcome, and no writer-termination claim is made here.
+	if err != nil && recorded == nil && err.As(errors.SourceIncomplete) != nil {
+		recorded = j.emit(j.base, "SUBTASK_SOURCE_INCOMPLETE")
+	}
 	if err != nil {
 		return err
 	}
 	return recorded
+}
+
+// Execution is runner-issued identity, not collection-completeness evidence.
+// Plugins use it to bind writes to the actual persisted task; IDs supplied in
+// public task options are never accepted as an execution identity.
+type Execution struct {
+	Pipeline       uint64
+	Task           uint64
+	Attempt        string
+	Plugin         string
+	Subtask        string
+	FullSync       bool
+	RequestedSince *time.Time
+}
+
+func CurrentExecution(ctx interface{}) (Execution, bool) {
+	observed, ok := ctx.(interface{ CollectionJournal() *Journal })
+	if !ok || observed.CollectionJournal() == nil {
+		return Execution{}, false
+	}
+	record := observed.CollectionJournal().base
+	if record.PipelineID == 0 || record.TaskID == 0 || record.AttemptID == "" {
+		return Execution{}, false
+	}
+	return Execution{Pipeline: record.PipelineID, Task: record.TaskID, Attempt: record.AttemptID, Plugin: record.Plugin, Subtask: record.Subtask, FullSync: record.FullSync, RequestedSince: copyTime(record.RequestedSince)}, true
 }
 
 // Start captures the helper's effective cursor before it mutates raw/tool/domain data.

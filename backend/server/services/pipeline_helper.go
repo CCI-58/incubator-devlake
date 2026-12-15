@@ -48,6 +48,13 @@ func createDbPipelineWithoutFence(newPipeline *models.NewPipeline) (pipeline *mo
 func createDbPipelineWithReceipt(newPipeline *models.NewPipeline, receipt func(dal.Dal, uint64) errors.Error) (pipeline *models.Pipeline, err errors.Error) {
 	createDbPipelineLock.Lock()
 	defer createDbPipelineLock.Unlock()
+	reservations, admissionErr := checkGithubSnapshotPlan(db, newPipeline.Plan, receipt != nil, githubSnapshotEnabled())
+	if admissionErr != nil {
+		return nil, admissionErr
+	}
+	if admissionErr = checkGithubSnapshotWriters(db, reservations); admissionErr != nil {
+		return nil, admissionErr
+	}
 	pipeline = &models.Pipeline{}
 	var tx dal.Transaction
 	var txHelper *dbhelper.TxHelper[errors.Error]
@@ -152,6 +159,7 @@ func createDbPipelineWithReceipt(newPipeline *models.NewPipeline, receipt func(d
 	// The receipt and pipeline/tasks either all commit or all roll back.
 	if receipt != nil {
 		errors.Must(receipt(tx, dbPipeline.ID))
+		errors.Must(reserveGithubSnapshotScopes(tx, reservations))
 	}
 
 	// Notify that the pipeline has been created

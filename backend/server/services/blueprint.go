@@ -313,7 +313,7 @@ func createPipelineByBlueprint(blueprint *models.Blueprint, syncPolicy *models.S
 	return createPipelineByBlueprintWithReceipt(blueprint, syncPolicy, nil)
 }
 
-func createPipelineByBlueprintWithReceipt(blueprint *models.Blueprint, syncPolicy *models.SyncPolicy, receipt func(dal.Dal, uint64) errors.Error) (*models.Pipeline, errors.Error) {
+func createPipelineByBlueprintWithReceipt(blueprint *models.Blueprint, syncPolicy *models.SyncPolicy, receipt func(dal.Dal, uint64) errors.Error, familyVersion ...int) (*models.Pipeline, errors.Error) {
 	release, admissionErr := sourcePipeline(blueprint.ID)
 	if admissionErr != nil {
 		return nil, admissionErr
@@ -347,6 +347,17 @@ func createPipelineByBlueprintWithReceipt(blueprint *models.Blueprint, syncPolic
 		plan = blueprint.Plan
 	}
 
+	if len(familyVersion) > 1 || (len(familyVersion) == 1 && familyVersion[0] != 0 && familyVersion[0] != 1) {
+		return nil, errors.BadInput.New("invalid GitHub family protocol")
+	}
+	if len(familyVersion) == 1 && familyVersion[0] == 1 {
+		if receipt == nil || GithubFamilyCapability() != 1 {
+			return nil, errors.HttpStatus(409).New("GitHub family capability unavailable")
+		}
+		if err := enableGithubFamilyPlan(plan); err != nil {
+			return nil, err
+		}
+	}
 	newPipeline := models.NewPipeline{}
 	newPipeline.Plan = plan
 	newPipeline.Name = blueprint.Name

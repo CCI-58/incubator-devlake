@@ -102,10 +102,12 @@ func runTaskStandalone(parentLog log.Logger, taskId uint64) errors.Error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	collectionDequeueLock.Lock()
+	createDbPipelineLock.Lock()
 	err := allowReceiptTaskStart(taskId)
 	if err == nil {
 		err = runningTasks.Add(taskId, cancel)
 	}
+	createDbPipelineLock.Unlock()
 	collectionDequeueLock.Unlock()
 	if err != nil {
 		return err

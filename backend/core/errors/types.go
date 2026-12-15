@@ -28,6 +28,9 @@ var (
 	Default = register(nil)
 
 	SubtaskErr = register(&Type{meta: "subtask"})
+	// SourceIncomplete marks a verified, incomplete source observation. It is
+	// still an error: neither task completion nor receipt success is relaxed.
+	SourceIncomplete = register(&Type{httpCode: http.StatusServiceUnavailable, meta: "source-incomplete"})
 	//400+
 	BadInput     = register(&Type{httpCode: http.StatusBadRequest, meta: "bad-input"})
 	Unauthorized = register(&Type{httpCode: http.StatusUnauthorized, meta: "unauthorized"})

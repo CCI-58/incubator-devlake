@@ -534,6 +534,9 @@ func RerunPipeline(pipelineId uint64, task *models.Task) (tasks []*models.Task, 
 			return nil, errors.HttpStatus(409).New("blueprint has a pending collection receipt")
 		}
 	}
+	if _, admissionErr := checkGithubSnapshotPlan(db, existing.Plan, false, githubSnapshotEnabled()); admissionErr != nil {
+		return nil, admissionErr
+	}
 	// prevent pipeline executor from doing anything that might jeopardize the integrity
 	pipeline := &models.Pipeline{}
 	txHelper := dbhelper.NewTxHelper(basicRes, &err)

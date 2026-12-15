@@ -298,6 +298,13 @@ func createBuildQueryFunc(mode string) func(*helper.GraphqlRequestData) (interfa
 }
 
 func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
+	collector, enabled, prepareErr := familyCollector(taskCtx)
+	if prepareErr != nil {
+		return prepareErr
+	}
+	if enabled {
+		return collector.CollectJobs(taskCtx)
+	}
 	db := taskCtx.GetDal()
 	data := taskCtx.GetData().(*githubTasks.GithubTaskData)
 	logger := taskCtx.GetLogger()

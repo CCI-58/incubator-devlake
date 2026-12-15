@@ -136,3 +136,57 @@ func eventNames(events []models.CollectionObservation) []string {
 	}
 	return names
 }
+
+func TestJournalExecutionComesFromRunnerAndReturnsCopiedPeriod(t *testing.T) {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	original := from
+	ctx := subContext{task: taskContext{policy: &models.SyncPolicy{TriggerSyncPolicy: models.TriggerSyncPolicy{FullSync: true}, TimeAfter: &from}}}
+	_, ok := CurrentExecution(ctx)
+	require.False(t, ok, "unobserved direct task has no durable identity")
+	err := Run(ctx, 7, 11, func(observed plugin.SubTaskContext) errors.Error {
+		identity, ok := CurrentExecution(observed)
+		require.True(t, ok)
+		require.EqualValues(t, 7, identity.Pipeline)
+		require.EqualValues(t, 11, identity.Task)
+		require.NotEmpty(t, identity.Attempt)
+		require.Equal(t, "github", identity.Plugin)
+		require.Equal(t, "collect PRs", identity.Subtask)
+		require.True(t, identity.FullSync)
+		require.Equal(t, original, *identity.RequestedSince)
+		*identity.RequestedSince = original.Add(time.Hour)
+		next, ok := CurrentExecution(observed)
+		require.True(t, ok)
+		require.Equal(t, original, *next.RequestedSince, "caller cannot mutate runner observation")
+		return nil
+	}, func(*models.CollectionObservation) errors.Error { return nil })
+	require.Nil(t, err)
+}
+
+func TestJournalKnownSourceGapRemainsFailureAndRequiresBothEvents(t *testing.T) {
+	for _, failedWrite := range []string{"", "SUBTASK_FAILED", "SUBTASK_SOURCE_INCOMPLETE"} {
+		t.Run(failedWrite, func(t *testing.T) {
+			original := errors.SourceIncomplete.New("known source gap")
+			var events []models.CollectionObservation
+			err := Run(subContext{}, 7, 11, func(plugin.SubTaskContext) errors.Error { return original }, func(r *models.CollectionObservation) errors.Error {
+				if r.Event == failedWrite {
+					return errors.Default.New("journal unavailable")
+				}
+				events = append(events, *r)
+				return nil
+			})
+			require.Same(t, original, err)
+			require.NotContains(t, eventNames(events), "SUBTASK_SUCCEEDED")
+			if failedWrite == "" {
+				require.Equal(t, []string{"SUBTASK_STARTED", "SUBTASK_FAILED", "SUBTASK_SOURCE_INCOMPLETE"}, eventNames(events))
+				require.Equal(t, events[1].AttemptID, events[2].AttemptID)
+			} else {
+				require.NotContains(t, eventNames(events), "SUBTASK_SOURCE_INCOMPLETE")
+			}
+		})
+	}
+	// Identical text on an ordinary failure must never acquire the typed marker.
+	var events []models.CollectionObservation
+	err := Run(subContext{}, 7, 11, func(plugin.SubTaskContext) errors.Error { return errors.Default.New("known source gap") }, func(r *models.CollectionObservation) errors.Error { events = append(events, *r); return nil })
+	require.NotNil(t, err)
+	require.Equal(t, []string{"SUBTASK_STARTED", "SUBTASK_FAILED"}, eventNames(events))
+}
