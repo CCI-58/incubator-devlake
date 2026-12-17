@@ -82,6 +82,14 @@ func (familyPluginFixture) RootPkgPath() string {
 }
 
 func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testing.T) {
+	for _, newerParent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newer-parent=%v", newerParent), func(t *testing.T) {
+			testBatchJobsPublicationMysqlRecovery(t, newerParent)
+		})
+	}
+}
+
+func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("isolated MySQL not configured")
@@ -132,13 +140,51 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 	lease := jobsnapshot.Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 1, RepositoryID: 100, OptionsHash: hash}
 
 	input, _ := familyFixture(t, 1, 1)
+	if newerParent {
+		var parent map[string]interface{}
+		require.NoError(t, json.Unmarshal(input.Run, &parent))
+		parent["updated_at"] = familyTime.Add(-time.Minute)
+		input.Run, err = json.Marshal(parent)
+		require.NoError(t, err)
+	}
 	var missing atomic.Bool
 	var restCalls atomic.Int32
 	endpoint := ""
 	fullRun := `{"id":1,"run_attempt":2,"check_suite_id":1001,"check_suite_node_id":"suite-1","status":"completed","conclusion":"success","created_at":"2026-12-14T00:00:00Z","updated_at":"2026-12-14T00:00:00Z","run_started_at":"2026-12-14T00:00:00Z","head_sha":"commit-a","repository":{"id":100,"full_name":"owner/repo"}}`
+	listedRun := fullRun
+	if newerParent {
+		var parent map[string]interface{}
+		require.NoError(t, json.Unmarshal([]byte(fullRun), &parent))
+		parent["updated_at"] = familyTime.Add(-time.Minute)
+		body, marshalErr := json.Marshal(parent)
+		require.NoError(t, marshalErr)
+		listedRun = string(body)
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/graphql" {
+			if newerParent {
+				var request struct {
+					Variables map[string]json.RawMessage `json:"variables"`
+				}
+				if json.NewDecoder(r.Body).Decode(&request) != nil {
+					w.WriteHeader(400)
+					return
+				}
+				checks := map[string]interface{}{"totalCount": 1}
+				if _, paged := request.Variables["pageSize"]; paged {
+					checks["pageInfo"] = map[string]interface{}{"hasNextPage": false, "endCursor": ""}
+					checks["nodes"] = []interface{}{}
+				}
+				node := map[string]interface{}{
+					"id": "suite-1", "__typename": "CheckSuite", "databaseId": 1001,
+					"repository":  map[string]interface{}{"databaseId": 100},
+					"workflowRun": map[string]interface{}{"databaseId": 1, "runAttempt": 2, "updatedAt": familyTime},
+					"checkRuns":   checks,
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": map[string]interface{}{"node__0": node, "rateLimit": map[string]interface{}{"cost": 1}}})
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":{"node__0":null,"rateLimit":{"cost":1}},"errors":[{"type":"NOT_FOUND","path":["node__0"],"message":"target unavailable"}]}`))
 			return
 		}
@@ -154,7 +200,7 @@ func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testi
 			_, _ = w.Write([]byte(`{"resources":{"core":{"limit":5000}}}`))
 		case "/repos/owner/repo/actions/runs":
 			if r.URL.Query().Get("per_page") == "30" {
-				_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, fullRun)
+				_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[%s]}`, listedRun)
 			} else {
 				_, _ = w.Write([]byte(`{"total_count":1,"workflow_runs":[]}`))
 			}
