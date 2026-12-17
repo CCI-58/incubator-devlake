@@ -174,7 +174,12 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 				checks := map[string]interface{}{"totalCount": 1}
 				if _, paged := request.Variables["pageSize"]; paged {
 					checks["pageInfo"] = map[string]interface{}{"hasNextPage": false, "endCursor": ""}
-					checks["nodes"] = []interface{}{}
+					checks["nodes"] = []interface{}{map[string]interface{}{
+						"id": "check-101", "databaseId": 101, "name": "deploy",
+						"status": "COMPLETED", "conclusion": "SUCCESS",
+						"startedAt": familyTime, "completedAt": familyTime,
+						"steps": map[string]interface{}{"totalCount": 0, "nodes": []interface{}{}},
+					}}
 				}
 				node := map[string]interface{}{
 					"id": "suite-1", "__typename": "CheckSuite", "databaseId": 1001,
