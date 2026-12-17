@@ -141,7 +141,7 @@ func TestBatchJobsFamiliesLateTargetErrorDiscardsOnlyItsCandidate(t *testing.T) 
 }
 
 func TestBatchJobsFamiliesRejectUnknownErrorsRerunCountAndNull(t *testing.T) {
-	for _, scenario := range []string{"unknown", "rerun", "count", "null", "wrong-repository", "duplicate", "cancel"} {
+	for _, scenario := range []string{"unknown", "rerun", "count", "null", "wrong-repository", "newer-wrong-repository", "newer-rerun", "older-parent", "missing-update", "duplicate", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			input, node := familyFixture(t, 1, 2)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -163,6 +163,20 @@ func TestBatchJobsFamiliesRejectUnknownErrorsRerunCountAndNull(t *testing.T) {
 				}
 				if scenario == "wrong-repository" {
 					node.CheckSuite.Repository.DatabaseId++
+				}
+				if scenario == "newer-wrong-repository" || scenario == "newer-rerun" {
+					node.CheckSuite.WorkflowRun.UpdatedAt = familyTime.Add(time.Minute)
+					if scenario == "newer-wrong-repository" {
+						node.CheckSuite.Repository.DatabaseId++
+					} else {
+						node.CheckSuite.WorkflowRun.RunAttempt++
+					}
+				}
+				if scenario == "older-parent" {
+					node.CheckSuite.WorkflowRun.UpdatedAt = familyTime.Add(-time.Minute)
+				}
+				if scenario == "missing-update" {
+					node.CheckSuite.WorkflowRun.UpdatedAt = time.Time{}
 				}
 				if scenario == "duplicate" {
 					node.CheckSuite.CheckRuns.Nodes[1] = node.CheckSuite.CheckRuns.Nodes[0]
@@ -293,6 +307,59 @@ func TestBatchJobsFamiliesRunningWorkflowIsNotMissing(t *testing.T) {
 			require.False(t, result[0].NeedsREST)
 			require.Equal(t, jobsnapshot.Complete, result[0].Snapshot.State)
 			require.Equal(t, "IN_PROGRESS", result[0].Snapshot.Jobs[0].Status)
+		})
+	}
+}
+
+func TestBatchJobsFamiliesNewerParentDiscardsOnlyAffectedCandidate(t *testing.T) {
+	for _, phase := range []string{"first", "later", "verify"} {
+		t.Run(phase, func(t *testing.T) {
+			input, first := familyFixture(t, 1, 3)
+			healthy, other := familyFixture(t, 2, 1)
+			next := first
+			next.CheckSuite.CheckRuns.Nodes = first.CheckSuite.CheckRuns.Nodes[2:]
+			first.CheckSuite.CheckRuns.Nodes = first.CheckSuite.CheckRuns.Nodes[:2]
+			first.CheckSuite.CheckRuns.PageInfo.HasNextPage = true
+			first.CheckSuite.CheckRuns.PageInfo.EndCursor = "next"
+			calls := 0
+			results, err := ReadJobFamilies(context.Background(), []FamilyInput{input, healthy}, 2, familyTime.Add(time.Hour), func(q interface{}, vars map[string]interface{}) ([]helper.GraphqlDataError, error) {
+				calls++
+				switch query := q.(type) {
+				case *familyBatch:
+					query.Node = []familySuite{first, other}
+					if phase == "first" {
+						query.Node[0].CheckSuite.WorkflowRun.UpdatedAt = familyTime.Add(time.Minute)
+					}
+				case *familySingle:
+					query.Node = next
+					if phase == "later" {
+						query.Node.CheckSuite.WorkflowRun.UpdatedAt = familyTime.Add(time.Minute)
+					}
+				case *familyHeaderBatch:
+					query.Node = familyHeaders([]familySuite{first, other})
+					if phase == "verify" {
+						query.Node[0].CheckSuite.WorkflowRun.UpdatedAt = familyTime.Add(time.Minute)
+					}
+				default:
+					t.Fatal("unexpected query")
+				}
+				return nil, nil
+			})
+			require.NoError(t, err)
+			if phase == "first" {
+				require.Equal(t, 2, calls)
+			} else {
+				require.Equal(t, 3, calls)
+			}
+			require.Len(t, results, 2)
+			require.True(t, results[0].NeedsREST)
+			require.Equal(t, input.Identity, results[0].Snapshot.Identity)
+			require.Empty(t, results[0].Snapshot.State)
+			require.Nil(t, results[0].Snapshot.Jobs, "no partial or stale candidate may publish")
+			require.Nil(t, results[0].Snapshot.Run)
+			require.False(t, results[1].NeedsREST)
+			require.Equal(t, jobsnapshot.Complete, results[1].Snapshot.State)
+			require.Len(t, results[1].Snapshot.Jobs, 1)
 		})
 	}
 }

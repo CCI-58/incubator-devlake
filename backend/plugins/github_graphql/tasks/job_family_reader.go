@@ -38,7 +38,7 @@ type FamilyInput struct {
 
 type FamilyResult struct {
 	Snapshot jobsnapshot.Snapshot
-	// A typed target error is only a reason to try REST. It is not proof of
+	// A typed target error or newer parent is only a reason to try REST. It is not proof of
 	// absence, permission, or an empty successful Jobs collection.
 	NeedsREST bool
 }
@@ -183,6 +183,13 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			// A long listing/collection can outlive a metadata update to the same
+			// run attempt. Discard this candidate and use the existing bounded,
+			// exact-attempt REST verification; never publish its stale parent.
+			if newerFamilyParent(node, input.Identity, parents[i]) {
+				result.NeedsREST = true
+				break
+			}
 			if page > 10000 || !sameFamily(node, input.Identity, parents[i]) || node.CheckSuite.CheckRuns.TotalCount != first.CheckSuite.CheckRuns.TotalCount {
 				return nil, fmt.Errorf("GitHub suite identity or pagination changed")
 			}
@@ -270,7 +277,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 		if results[i].NeedsREST {
 			continue
 		}
-		if affected[i] {
+		if affected[i] || newerFamilyParent(verify.Node[i].suiteIdentity(), inputs[i].Identity, parents[i]) {
 			results[i].NeedsREST = true
 			results[i].Snapshot.State, results[i].Snapshot.Jobs, results[i].Snapshot.Run = "", nil, nil
 			continue
@@ -286,7 +293,15 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 }
 
 func sameFamily(node familySuite, id jobsnapshot.Identity, parent familyParent) bool {
+	return sameFamilyIdentity(node, id) && node.CheckSuite.WorkflowRun.UpdatedAt.Equal(parent.UpdatedAt)
+}
+
+func newerFamilyParent(node familySuite, id jobsnapshot.Identity, parent familyParent) bool {
+	return sameFamilyIdentity(node, id) && node.CheckSuite.WorkflowRun.UpdatedAt.After(parent.UpdatedAt)
+}
+
+func sameFamilyIdentity(node familySuite, id jobsnapshot.Identity) bool {
 	return node.Id == id.SuiteNode && node.Typename == "CheckSuite" && node.CheckSuite.DatabaseId == id.Suite &&
 		node.CheckSuite.Repository.DatabaseId == id.RepositoryID && node.CheckSuite.WorkflowRun.DatabaseId == id.Run &&
-		node.CheckSuite.WorkflowRun.RunAttempt == id.Attempt && node.CheckSuite.WorkflowRun.UpdatedAt.Equal(parent.UpdatedAt)
+		node.CheckSuite.WorkflowRun.RunAttempt == id.Attempt
 }
