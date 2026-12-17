@@ -139,10 +139,15 @@ func allocateProbeScopes(tx dal.Transaction, budget *ReprobeBudget, now time.Tim
 // started belongs to one resolver invocation. The first reserved HTTP request
 // rotates the target; a budget refusal does not move it behind newly queued work.
 func ReserveTargetProbe(db dal.Dal, lease Lease, id Identity, hourlyLimit int, started *bool) (bool, errors.Error) {
+	return ReserveTargetProbeReason(db, lease, id, hourlyLimit, started, nil)
+}
+
+// ReserveTargetProbeReason reports the actual blocking gate without changing quota.
+func ReserveTargetProbeReason(db dal.Dal, lease Lease, id Identity, hourlyLimit int, started *bool, reason *string) (bool, errors.Error) {
 	if started == nil || !id.valid() || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID {
 		return false, errors.BadInput.New("invalid target reservation")
 	}
-	return reserveProbe(db, lease.Connection, lease.Request, hourlyLimit, &id, started)
+	return reserveProbeReason(db, lease.Connection, lease.Request, hourlyLimit, &id, started, reason)
 }
 
 // ObserveProbeListing detects a genuine absent-to-listed transition. A target

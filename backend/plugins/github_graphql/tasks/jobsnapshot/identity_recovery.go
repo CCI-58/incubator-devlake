@@ -39,15 +39,22 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	// snapshot tables continue to require the full positive identity.
 	id.Attempt = 0
 	due, prepareErr := prepareIdentityProbe(ctx, db, lease, id, time.Now().UTC())
-	if prepareErr != nil || !due {
+	if prepareErr != nil {
 		return id, false, prepareErr
 	}
+	record := func(outcome string, status int) error {
+		return SaveFamilyDiagnostic(ctx, db, lease, id, "IDENTITY_UNKNOWN", outcome, status)
+	}
+	if !due {
+		return id, false, record("BACKOFF", 0)
+	}
+	var reason string
 	started := false
 	fetch, err := NewBudgetedFetch(endpoint, client, timeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		return reserveProbe(db, lease.Connection, lease.Request, limit, &id, &started)
+		return reserveProbeReason(db, lease.Connection, lease.Request, limit, &id, &started, &reason)
 	})
 	if err != nil {
 		return id, false, err
@@ -55,14 +62,23 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	status, body, err := fetch(ctx, fmt.Sprintf("repositories/%d/actions/runs/%d", id.RepositoryID, id.Run), nil)
 	if err != nil {
 		if err == ErrProbeBudget {
-			return id, false, nil
+			return id, false, record(reason, 0)
+		}
+		if saveErr := record("REST_ERROR", status); saveErr != nil {
+			return id, false, saveErr
 		}
 		return id, false, err
 	}
 	if status == http.StatusNotFound || status == http.StatusForbidden {
-		return id, false, deferIdentityProbe(ctx, db, lease, id, time.Now().UTC())
+		if err := deferIdentityProbe(ctx, db, lease, id, time.Now().UTC()); err != nil {
+			return id, false, err
+		}
+		return id, false, record("IDENTITY_PENDING", status)
 	}
 	if status != http.StatusOK {
+		if err := record("REST_ERROR", status); err != nil {
+			return id, false, err
+		}
 		return id, false, fmt.Errorf("GitHub run identity lookup failed")
 	}
 	var parent listedRun
@@ -72,7 +88,10 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	id.Repository = parent.Repository.FullName
 	id.Attempt, id.Suite, id.SuiteNode = parent.Attempt, parent.Suite, parent.SuiteNode
 	if !id.valid() {
-		return id, false, deferIdentityProbe(ctx, db, lease, id, time.Now().UTC())
+		if err := deferIdentityProbe(ctx, db, lease, id, time.Now().UTC()); err != nil {
+			return id, false, err
+		}
+		return id, false, record("IDENTITY_PENDING", status)
 	}
 	tx := db.Begin()
 	defer func() { _ = tx.Rollback() }()

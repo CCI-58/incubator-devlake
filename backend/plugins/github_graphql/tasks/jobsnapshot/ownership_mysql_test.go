@@ -51,7 +51,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	var databaseName string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
 	require.Equal(t, "lake_sourcecontrol_test", databaseName)
-	tables := []interface{}{&Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	tables := []interface{}{&FamilyDiagnostic{}, &Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, query := range []string{
@@ -95,6 +95,19 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.NoError(t, database.Exec("INSERT INTO _devlake_cci_collection_receipts VALUES('22222222-2222-4222-8222-222222222222',159,10,false)").Error)
 	owned, err := AcquireScope(context.Background(), db, lease)
 	require.Nil(t, err)
+	require.Nil(t, QueueProbe(context.Background(), db, owned, fixture, observed.Add(7*24*time.Hour)))
+	require.Nil(t, SaveFamilyDiagnostic(context.Background(), db, owned, fixture, "PARENT_UPDATED", "BACKOFF", 404))
+	var diagnostic FamilyDiagnostic
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "BACKOFF", diagnostic.Outcome)
+	require.Equal(t, 404, diagnostic.HTTPStatus)
+	require.NotNil(t, diagnostic.NextProbe)
+	require.Nil(t, CompleteProbe(context.Background(), db, owned, fixture))
+	require.Nil(t, SaveFamilyDiagnostic(context.Background(), db, owned, fixture, "PARENT_UPDATED", "COMPLETE", 0))
+	require.NoError(t, db.First(&diagnostic))
+	require.Zero(t, diagnostic.HTTPStatus)
+	require.Nil(t, diagnostic.NextProbe)
+	require.NotNil(t, SaveFamilyDiagnostic(context.Background(), db, owned, fixture, "raw response/credential", "COMPLETE", 0))
 	require.Nil(t, QueueProbe(context.Background(), db, owned, fixture, observed.Add(7*24*time.Hour)))
 	appeared, probeErr := ObserveProbeListing(context.Background(), db, owned, fixture, false, observed)
 	require.Nil(t, probeErr)
@@ -203,10 +216,12 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.Zero(t, empty.NextPage)
 	_, err = SaveOwned(context.Background(), db, snapshot, owned, publish)
 	require.NotNil(t, err, "old generation must not overwrite")
+	require.NotNil(t, SaveFamilyDiagnostic(context.Background(), db, owned, fixture, "PARENT_UPDATED", "COMPLETE", 0))
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
 	snapshot.ObservedAt = observed.Add(time.Hour)
 	_, err = SaveOwned(context.Background(), db, snapshot, current, publish)
 	require.NotNil(t, err, "cancelled receipt must not publish")
+	require.NotNil(t, SaveFamilyDiagnostic(context.Background(), db, current, fixture, "PARENT_UPDATED", "COMPLETE", 0))
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=false").Error)
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_source_control SET held=true,blueprints='[159]'").Error)
 	_, err = SaveOwned(context.Background(), db, snapshot, current, publish)

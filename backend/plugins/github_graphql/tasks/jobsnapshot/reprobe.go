@@ -118,6 +118,13 @@ func ReserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 }
 
 func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int, target *Identity, started *bool) (bool, errors.Error) {
+	return reserveProbeReason(db, connection, request, hourlyLimit, target, started, nil)
+}
+
+func reserveProbeReason(db dal.Dal, connection uint64, request string, hourlyLimit int, target *Identity, started *bool, reason *string) (bool, errors.Error) {
+	if reason != nil {
+		*reason = ""
+	}
 	if db == nil || connection == 0 || request == "" || len(request) > 64 || hourlyLimit < 0 {
 		return false, errors.BadInput.New("invalid GitHub reprobe budget")
 	}
@@ -179,7 +186,12 @@ func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 	if err := tx.UpdateAllColumn(&budget, dal.Select("*")); err != nil {
 		return false, err
 	}
-	refused := func() (bool, errors.Error) { return false, tx.Commit() }
+	refused := func(value string) (bool, errors.Error) {
+		if reason != nil {
+			*reason = value
+		}
+		return false, tx.Commit()
+	}
 	// A larger advertised upstream limit cannot reset/increase an active window.
 	usage := ReprobeRequestUsage{Connection: connection, Request: request}
 	if err := tx.CreateIfNotExist(&usage); err != nil {
@@ -188,31 +200,37 @@ func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 	if err := tx.First(&usage, dal.Where("connection=? AND request=?", connection, request), dal.Lock(true, false)); err != nil {
 		return false, err
 	}
-	if budget.Used >= budget.Allowance || usage.Used >= 100 {
-		return refused()
+	if usage.Used >= 100 {
+		return refused("REQUEST_BUDGET")
+	}
+	if hourlyLimit == 0 {
+		return refused("QUOTA_UNCONFIRMED")
+	}
+	if budget.Used >= budget.Allowance {
+		return refused("CONNECTION_BUDGET")
 	}
 	if target != nil {
 		var scope ProbeScopeBudget
 		err := tx.First(&scope, dal.Where("connection=? AND repository_id=?", connection, target.RepositoryID), dal.Lock(true, false))
 		if tx.IsErrorNotFound(err) {
-			return refused()
+			return refused("SCOPE_BUDGET")
 		}
 		if err != nil {
 			return false, err
 		}
 		if !scope.StartedAt.Equal(budget.StartedAt) || scope.Used >= scope.Allowance {
-			return refused()
+			return refused("SCOPE_BUDGET")
 		}
 		if !*started {
 			var head ProbeTarget
 			if err := tx.First(&head, dal.Where("connection=? AND repository_id=? AND next_probe<=? AND (missing_last_request IS NULL OR missing_last_request<>?)", connection, target.RepositoryID, now, request), dal.Orderby("priority_at ASC,run ASC"), dal.Lock(true, false)); err != nil {
 				if tx.IsErrorNotFound(err) {
-					return refused()
+					return refused("QUEUE_WAIT")
 				}
 				return false, err
 			}
 			if head.Run != target.Run || head.Attempt != target.Attempt {
-				return refused()
+				return refused("QUEUE_WAIT")
 			}
 			head.PriorityAt = now
 			if err := tx.UpdateAllColumn(&head); err != nil {

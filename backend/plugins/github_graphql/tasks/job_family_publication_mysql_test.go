@@ -103,7 +103,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
-	tables := []interface{}{&jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	tables := []interface{}{&jobsnapshot.FamilyDiagnostic{}, &jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, sql := range []string{
@@ -278,6 +278,13 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.Equal(t, original.CompleteAt, after.CompleteAt)
 	require.Equal(t, original.Generation, after.Generation, "an absence observation is not a new complete publication")
 	require.Greater(t, publication.Lease.Generation, original.Generation, "ownership revision still fences late writers")
+	var diagnostic jobsnapshot.FamilyDiagnostic
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "SOURCE_UNAVAILABLE", diagnostic.Outcome)
+	require.Equal(t, 404, diagnostic.HTTPStatus)
+	require.NotNil(t, diagnostic.NextProbe)
+	require.EqualValues(t, 20, diagnostic.Task)
+	require.Equal(t, lease.Request, diagnostic.Request)
 	missingRevision := publication.Lease.Generation
 	repeatedMissing, repeatedMissingErr := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(90*time.Minute))
 	require.NoError(t, repeatedMissingErr)
@@ -298,6 +305,9 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var exhausted jobsnapshot.ReprobeBudget
 	require.NoError(t, db.First(&exhausted, dal.Where("connection=?", 1)))
 	require.Zero(t, exhausted.Allowance, "unconfirmed upstream quota must persist a zero allowance")
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "QUOTA_UNCONFIRMED", diagnostic.Outcome)
+	require.Zero(t, diagnostic.HTTPStatus, "deferral must not retain an old HTTP error")
 	count, countErr := db.Count(dal.From(&devops.CICDTask{}))
 	require.Nil(t, countErr)
 	require.EqualValues(t, 1, count)
@@ -309,6 +319,9 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.NoError(t, deferredErr)
 	require.Len(t, deferred.Deferred, 1)
 	require.Equal(t, beforeDeferred, restCalls.Load())
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "NOT_LISTED", diagnostic.Trigger)
+	require.Equal(t, "BACKOFF", diagnostic.Outcome)
 
 	// Exercise the actual stage driver against the isolated DB and authenticated
 	// test HTTP path, including restart from the same sealed durable workset.
@@ -331,6 +344,10 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.EqualValues(t, 1, driver.work.Count)
 	require.NoError(t, runStage(driver.CollectJobs))
 	require.NoError(t, runStage(driver.Finalize))
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "COMPLETE", diagnostic.Outcome)
+	require.Zero(t, diagnostic.HTTPStatus)
+	require.Nil(t, diagnostic.NextProbe)
 	var frozen jobsnapshot.TaskObservation
 	require.Nil(t, db.First(&frozen))
 	require.NotEmpty(t, frozen.Hash)

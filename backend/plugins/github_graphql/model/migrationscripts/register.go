@@ -29,5 +29,6 @@ func All() []plugin.MigrationScript {
 		new(addReprobeQueue),
 		new(addReprobeListing),
 		new(addIdentityGap),
+		new(addFamilyDiagnostics),
 	}
 }

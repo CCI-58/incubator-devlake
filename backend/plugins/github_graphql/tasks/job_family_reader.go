@@ -40,7 +40,8 @@ type FamilyResult struct {
 	Snapshot jobsnapshot.Snapshot
 	// A typed target error or newer parent is only a reason to try REST. It is not proof of
 	// absence, permission, or an empty successful Jobs collection.
-	NeedsREST bool
+	NeedsREST  bool
+	RESTReason string
 }
 
 type familySuite struct {
@@ -172,6 +173,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 		result.Snapshot = jobsnapshot.Snapshot{Identity: input.Identity, ObservedAt: now.UTC()}
 		if affected[i] {
 			result.NeedsREST = true
+			result.RESTReason = "GRAPHQL_TARGET_UNAVAILABLE"
 			continue
 		}
 		first := batch.Node[i]
@@ -188,6 +190,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 			// exact-attempt REST verification; never publish its stale parent.
 			if newerFamilyParent(node, input.Identity, parents[i]) {
 				result.NeedsREST = true
+				result.RESTReason = "PARENT_UPDATED"
 				break
 			}
 			if page > 10000 || !sameFamily(node, input.Identity, parents[i]) || node.CheckSuite.CheckRuns.TotalCount != first.CheckSuite.CheckRuns.TotalCount {
@@ -243,6 +246,7 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 			}
 			if bad[0] {
 				result.NeedsREST = true
+				result.RESTReason = "GRAPHQL_TARGET_UNAVAILABLE"
 				break
 			}
 			node = next.Node
@@ -279,6 +283,10 @@ func ReadJobFamilies(ctx context.Context, inputs []FamilyInput, pageSize int, no
 		}
 		if affected[i] || newerFamilyParent(verify.Node[i].suiteIdentity(), inputs[i].Identity, parents[i]) {
 			results[i].NeedsREST = true
+			results[i].RESTReason = "PARENT_UPDATED"
+			if affected[i] {
+				results[i].RESTReason = "GRAPHQL_TARGET_UNAVAILABLE"
+			}
 			results[i].Snapshot.State, results[i].Snapshot.Jobs, results[i].Snapshot.Run = "", nil, nil
 			continue
 		}
