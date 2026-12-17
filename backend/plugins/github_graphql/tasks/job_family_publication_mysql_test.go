@@ -361,6 +361,15 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	// keeping the healthy family's rows. No fabricated API identity is used.
 	require.Nil(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))
 	incomplete := makeDriver()
+	if newerParent {
+		// RecoverRunIdentity above refreshed the staged parent. GraphQL now
+		// offers a different representation from the REST result already
+		// published by this task; the immutable-publication guard must hold.
+		require.ErrorContains(t, runStage(incomplete.CollectJobs), "GitHub family changed after publication by the same task")
+		require.Nil(t, db.First(&replayed))
+		require.Equal(t, retained, replayed)
+		return
+	}
 	require.NoError(t, runStage(incomplete.CollectJobs))
 	require.NotNil(t, runStage(incomplete.Finalize))
 	require.EqualValues(t, 1, incomplete.incomplete)
