@@ -98,12 +98,14 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.Nil(t, QueueProbe(context.Background(), db, owned, fixture, observed.Add(7*24*time.Hour)))
 	require.Nil(t, SaveFamilyDiagnostic(context.Background(), db, owned, fixture, "PARENT_UPDATED", "BACKOFF", 404))
 	var diagnostic FamilyDiagnostic
+	diagnostic = FamilyDiagnostic{}
 	require.NoError(t, db.First(&diagnostic))
 	require.Equal(t, "BACKOFF", diagnostic.Outcome)
 	require.Equal(t, 404, diagnostic.HTTPStatus)
 	require.NotNil(t, diagnostic.NextProbe)
 	require.Nil(t, CompleteProbe(context.Background(), db, owned, fixture))
 	require.Nil(t, SaveFamilyDiagnostic(context.Background(), db, owned, fixture, "PARENT_UPDATED", "COMPLETE", 0))
+	diagnostic = FamilyDiagnostic{}
 	require.NoError(t, db.First(&diagnostic))
 	require.Zero(t, diagnostic.HTTPStatus)
 	require.Nil(t, diagnostic.NextProbe)

@@ -279,6 +279,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.Equal(t, original.Generation, after.Generation, "an absence observation is not a new complete publication")
 	require.Greater(t, publication.Lease.Generation, original.Generation, "ownership revision still fences late writers")
 	var diagnostic jobsnapshot.FamilyDiagnostic
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
 	require.NoError(t, db.First(&diagnostic))
 	require.Equal(t, "SOURCE_UNAVAILABLE", diagnostic.Outcome)
 	require.Equal(t, 404, diagnostic.HTTPStatus)
@@ -305,6 +306,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var exhausted jobsnapshot.ReprobeBudget
 	require.NoError(t, db.First(&exhausted, dal.Where("connection=?", 1)))
 	require.Zero(t, exhausted.Allowance, "unconfirmed upstream quota must persist a zero allowance")
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
 	require.NoError(t, db.First(&diagnostic))
 	require.Equal(t, "QUOTA_UNCONFIRMED", diagnostic.Outcome)
 	require.Zero(t, diagnostic.HTTPStatus, "deferral must not retain an old HTTP error")
@@ -319,6 +321,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.NoError(t, deferredErr)
 	require.Len(t, deferred.Deferred, 1)
 	require.Equal(t, beforeDeferred, restCalls.Load())
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
 	require.NoError(t, db.First(&diagnostic))
 	require.Equal(t, "NOT_LISTED", diagnostic.Trigger)
 	require.Equal(t, "BACKOFF", diagnostic.Outcome)
@@ -344,6 +347,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.EqualValues(t, 1, driver.work.Count)
 	require.NoError(t, runStage(driver.CollectJobs))
 	require.NoError(t, runStage(driver.Finalize))
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
 	require.NoError(t, db.First(&diagnostic))
 	require.Equal(t, "COMPLETE", diagnostic.Outcome)
 	require.Zero(t, diagnostic.HTTPStatus)
