@@ -50,7 +50,7 @@ func (FamilyDiagnostic) TableName() string { return "_tool_github_family_diagnos
 // codes and HTTP status are persisted, never response bodies or credentials.
 // A terminal task/cancelled receipt cannot rewrite its diagnostic history.
 func SaveFamilyDiagnostic(ctx context.Context, db dal.Dal, lease Lease, id Identity, trigger, outcome string, status int) errors.Error {
-	if id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID || id.Run <= 0 || id.Attempt < 0 || !validDiagnosticTrigger(trigger) || !validDiagnosticOutcome(outcome) || (status != 0 && (status < 100 || status > 599)) {
+	if ctx == nil || db == nil || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID || id.Run <= 0 || id.Attempt < 0 || !validDiagnosticTrigger(trigger) || !validDiagnosticOutcome(outcome) || (status != 0 && (status < 100 || status > 599)) {
 		return errors.BadInput.New("invalid GitHub family diagnostic")
 	}
 	tx := db.Begin()
@@ -59,11 +59,15 @@ func SaveFamilyDiagnostic(ctx context.Context, db dal.Dal, lease Lease, id Ident
 		return err
 	}
 	row := FamilyDiagnostic{Task: lease.Task, Run: id.Run, Instance: lease.Instance, Request: lease.Request, Pipeline: lease.Pipeline, Connection: lease.Connection, RepositoryID: lease.RepositoryID, Generation: lease.Generation, Attempt: id.Attempt, Trigger: trigger, Outcome: outcome, HTTPStatus: status, ObservedAt: time.Now().UTC()}
-	var target ProbeTarget
-	if err := tx.First(&target, probeWhere(id)); err == nil {
-		row.NextProbe = &target.NextProbe
-	} else if !tx.IsErrorNotFound(err) {
-		return err
+	if outcome == "COMPLETE" {
+		row.HTTPStatus = 0
+	} else {
+		var target ProbeTarget
+		if err := tx.First(&target, probeWhere(id)); err == nil {
+			row.NextProbe = &target.NextProbe
+		} else if !tx.IsErrorNotFound(err) {
+			return err
+		}
 	}
 	// CreateOrUpdate can omit zero fields. Clear HTTP/next-probe from previous
 	// outcomes explicitly (e.g. a resumed family completes after an earlier 404).

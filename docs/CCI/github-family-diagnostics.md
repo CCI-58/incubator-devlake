@@ -50,10 +50,10 @@ The HTTP field records a non-success response in the resolver, even when a later
 Use read-only access and constrain queries by task. Counts below describe fallback decisions only; they are not the total selected/unconfirmed count. For completeness use the existing frozen family observation and current-task snapshot identity. A crash before diagnostic persistence can leave a row absent or older; never infer success from it.
 
 ```sql
-SELECT trigger, outcome, http_status, COUNT(*) AS runs
+SELECT `trigger`, outcome, http_status, COUNT(*) AS runs
 FROM _tool_github_family_diagnostics
 WHERE task = :task_id
-GROUP BY trigger, outcome, http_status;
+GROUP BY `trigger`, outcome, http_status;
 ```
 
 Migration `20261218000000` adds a separate table and performs no backfill or history deletion. Old binaries ignore it. A rollback retains the table and returns to the previous writer behavior. CCI's deployed DevLake version allowlists must be updated for the eventual merged image before rollout, as with CCI #4051. This PR alone is not a deployment request.
