@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,7 +104,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
-	tables := []interface{}{&jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	tables := []interface{}{&jobsnapshot.FamilyDiagnostic{}, &jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, sql := range []string{
@@ -195,6 +196,12 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 		}
 		restCalls.Add(1)
 		switch r.URL.Path {
+		case "/repositories/100/actions/runs/997", "/repositories/100/actions/runs/998":
+			run, attempt := 997, 1
+			if strings.HasSuffix(r.URL.Path, "/998") {
+				run, attempt = 998, -1
+			}
+			_, _ = fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"status":"queued","created_at":"2026-12-14T00:00:00Z","check_suite_id":0,"check_suite_node_id":"","repository":{"id":100,"full_name":"owner/repo"}}`, run, attempt)
 		case "/repositories/100/actions/runs/999":
 			w.WriteHeader(404)
 		case "/repositories/100/actions/runs/1":
@@ -278,6 +285,14 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.Equal(t, original.CompleteAt, after.CompleteAt)
 	require.Equal(t, original.Generation, after.Generation, "an absence observation is not a new complete publication")
 	require.Greater(t, publication.Lease.Generation, original.Generation, "ownership revision still fences late writers")
+	var diagnostic jobsnapshot.FamilyDiagnostic
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "SOURCE_UNAVAILABLE", diagnostic.Outcome)
+	require.Equal(t, 404, diagnostic.HTTPStatus)
+	require.NotNil(t, diagnostic.NextProbe)
+	require.EqualValues(t, 20, diagnostic.Task)
+	require.Equal(t, lease.Request, diagnostic.Request)
 	missingRevision := publication.Lease.Generation
 	repeatedMissing, repeatedMissingErr := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime.Add(90*time.Minute))
 	require.NoError(t, repeatedMissingErr)
@@ -298,6 +313,10 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var exhausted jobsnapshot.ReprobeBudget
 	require.NoError(t, db.First(&exhausted, dal.Where("connection=?", 1)))
 	require.Zero(t, exhausted.Allowance, "unconfirmed upstream quota must persist a zero allowance")
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "QUOTA_UNCONFIRMED", diagnostic.Outcome)
+	require.Zero(t, diagnostic.HTTPStatus, "deferral must not retain an old HTTP error")
 	count, countErr := db.Count(dal.From(&devops.CICDTask{}))
 	require.Nil(t, countErr)
 	require.EqualValues(t, 1, count)
@@ -309,6 +328,10 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.NoError(t, deferredErr)
 	require.Len(t, deferred.Deferred, 1)
 	require.Equal(t, beforeDeferred, restCalls.Load())
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "NOT_LISTED", diagnostic.Trigger)
+	require.Equal(t, "BACKOFF", diagnostic.Outcome)
 
 	// Exercise the actual stage driver against the isolated DB and authenticated
 	// test HTTP path, including restart from the same sealed durable workset.
@@ -331,6 +354,11 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.EqualValues(t, 1, driver.work.Count)
 	require.NoError(t, runStage(driver.CollectJobs))
 	require.NoError(t, runStage(driver.Finalize))
+	diagnostic = jobsnapshot.FamilyDiagnostic{}
+	require.NoError(t, db.First(&diagnostic))
+	require.Equal(t, "COMPLETE", diagnostic.Outcome)
+	require.Zero(t, diagnostic.HTTPStatus)
+	require.Nil(t, diagnostic.NextProbe)
 	var frozen jobsnapshot.TaskObservation
 	require.Nil(t, db.First(&frozen))
 	require.NotEmpty(t, frozen.Hash)
@@ -357,6 +385,26 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed)
 	require.NoError(t, jobsnapshot.CompleteProbe(context.Background(), db, driver.publication.Lease, recovered))
+	// HTTP 200 with an incomplete suite (or invalid attempt) remains pending;
+	// diagnostics must not turn it into a valid identity or a task error.
+	for _, runID := range []int64{997, 998} {
+		pendingID := unknownID
+		pendingID.Run = runID
+		got, known, pendingErr := jobsnapshot.RecoverRunIdentity(context.Background(), db, driver.publication.Lease, pendingID, endpoint, httpClient, time.Second, 5000)
+		require.NoError(t, pendingErr)
+		require.False(t, known)
+		require.Zero(t, got.Attempt)
+		var pending jobsnapshot.FamilyDiagnostic
+		require.NoError(t, db.First(&pending, dal.Where("task=? AND run=?", 20, runID)))
+		require.Equal(t, "IDENTITY_PENDING", pending.Outcome)
+		require.Equal(t, "IDENTITY_UNKNOWN", pending.Trigger)
+		require.Zero(t, pending.Attempt)
+		require.Equal(t, http.StatusOK, pending.HTTPStatus)
+		require.NotNil(t, pending.NextProbe)
+		var target jobsnapshot.ProbeTarget
+		require.NoError(t, db.First(&target, dal.Where("connection=? AND repository_id=? AND run=?", 1, 100, runID)))
+		require.Zero(t, target.Attempt)
+	}
 	// An unlisted ID lacking an observed attempt must withhold success, while
 	// keeping the healthy family's rows. No fabricated API identity is used.
 	require.Nil(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))

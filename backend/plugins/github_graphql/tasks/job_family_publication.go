@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/apache/incubator-devlake/core/dal"
@@ -95,18 +96,18 @@ func (p *FamilyPublication) PublishMissing(ctx context.Context, id jobsnapshot.I
 	if id.Connection != p.Lease.Connection || id.RepositoryID != p.Lease.RepositoryID {
 		return outcome, fmt.Errorf("GitHub missing run crosses scope")
 	}
-	families := []FamilyResult{{NeedsREST: true, Snapshot: jobsnapshot.Snapshot{Identity: id}}}
+	families := []FamilyResult{{NeedsREST: true, RESTReason: "NOT_LISTED", Snapshot: jobsnapshot.Snapshot{Identity: id}}}
 	err := p.resolveFallback(ctx, families, observed, false, &outcome)
 	return outcome, err
 }
 
-func (p *FamilyPublication) fallbackFetch(id jobsnapshot.Identity) (jobsnapshot.Fetch, error) {
+func (p *FamilyPublication) fallbackFetch(id jobsnapshot.Identity, reason *string) (jobsnapshot.Fetch, error) {
 	started := false
 	return jobsnapshot.NewBudgetedFetch(p.RESTEndpoint, p.RESTClient, p.RESTTimeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		return jobsnapshot.ReserveTargetProbe(p.DB, p.Lease, id, p.RESTLimit, &started)
+		return jobsnapshot.ReserveTargetProbeReason(p.DB, p.Lease, id, p.RESTLimit, &started, reason)
 	})
 }
 
@@ -133,10 +134,14 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 			return listingErr
 		}
 		if !appeared && readErr == nil && prior.State == string(jobsnapshot.SourceUnavailable) && prior.Principal == p.Lease.Principal && !prior.GapSchedule.Due(observed) {
+			if err := jobsnapshot.SaveFamilyDiagnostic(ctx, p.DB, p.Lease, id, family.RESTReason, "BACKOFF", 0); err != nil {
+				return err
+			}
 			outcome.Deferred = append(outcome.Deferred, id)
 			continue
 		}
-		fetch, fetchErr := p.fallbackFetch(id)
+		var deferredReason string
+		fetch, fetchErr := p.fallbackFetch(id, &deferredReason)
 		if fetchErr != nil {
 			return fetchErr
 		}
@@ -144,13 +149,26 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 		if loadErr != nil {
 			return loadErr
 		}
-		snapshot, err := jobsnapshot.ResolveRESTResumable(ctx, id, p.RESTEndpoint, fetch, observed, &progress, func(next jobsnapshot.RESTProgress) error {
+		// Preserve the last non-success status, even if the resolver performs a
+		// successful repository visibility probe afterwards. No body is recorded.
+		httpStatus := 0
+		observedFetch := func(ctx context.Context, path string, query url.Values) (int, []byte, error) {
+			status, body, err := fetch(ctx, path, query)
+			if status >= 300 {
+				httpStatus = status
+			}
+			return status, body, err
+		}
+		snapshot, err := jobsnapshot.ResolveRESTResumable(ctx, id, p.RESTEndpoint, observedFetch, observed, &progress, func(next jobsnapshot.RESTProgress) error {
 			if err := jobsnapshot.SaveRESTProgress(ctx, p.DB, p.Lease, next); err != nil {
 				return err
 			}
 			return nil
 		})
 		if errors.Is(err, jobsnapshot.ErrProbeBudget) {
+			if saveErr := jobsnapshot.SaveFamilyDiagnostic(ctx, p.DB, p.Lease, id, family.RESTReason, deferredReason, httpStatus); saveErr != nil {
+				return saveErr
+			}
 			outcome.Deferred = append(outcome.Deferred, id)
 			continue // never discard progress, publish partial jobs or record 404
 		}
@@ -158,6 +176,9 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 			// Unknown failure invalidates its candidate. If ownership/cancellation
 			// prevents cleanup, leave it fenced for the next owner's validation;
 			// never fall back to an unguarded delete.
+			if saveErr := jobsnapshot.SaveFamilyDiagnostic(ctx, p.DB, p.Lease, id, family.RESTReason, "REST_ERROR", httpStatus); saveErr != nil {
+				return fmt.Errorf("GitHub REST failed; diagnostic persistence failed: %w", err)
+			}
 			cleanupErr := jobsnapshot.DiscardRESTProgress(ctx, p.DB, p.Lease, id)
 			if cleanupErr != nil {
 				return fmt.Errorf("GitHub REST failed and candidate cleanup is unconfirmed: %w", err)
@@ -170,6 +191,9 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 		if err := jobsnapshot.DiscardRESTProgress(ctx, p.DB, p.Lease, snapshot.Identity); err != nil {
 			return err
 		}
+		if saveErr := jobsnapshot.SaveFamilyDiagnostic(ctx, p.DB, p.Lease, snapshot.Identity, family.RESTReason, string(snapshot.State), httpStatus); saveErr != nil {
+			return saveErr
+		}
 		if snapshot.State == jobsnapshot.Complete {
 			outcome.Complete++
 		} else {
@@ -181,7 +205,13 @@ func (p *FamilyPublication) resolveFallback(ctx context.Context, families []Fami
 
 func (p *FamilyPublication) publish(ctx context.Context, snapshot jobsnapshot.Snapshot) error {
 	lease, err := jobsnapshot.SaveOwned(ctx, p.DB, snapshot, p.Lease, func(tx dal.Transaction, value jobsnapshot.Snapshot) coreerrors.Error {
-		return jobsnapshot.PublishRunFamily(tx, value, p.Data, p.Origin)
+		if err := jobsnapshot.PublishRunFamily(tx, value, p.Data, p.Origin); err != nil {
+			return err
+		}
+		if value.State == jobsnapshot.Complete {
+			return jobsnapshot.CompleteFamilyDiagnostic(tx, p.Lease, value.Identity)
+		}
+		return nil
 	})
 	if err != nil {
 		return err

@@ -221,6 +221,9 @@ func (c *runFamilyCollector) CollectJobs(ctx plugin.SubTaskContext) errors.Error
 				if strings.EqualFold(parent.Status, "completed") {
 					return errors.Default.New("GitHub completed run has no suite")
 				}
+				if err := jobsnapshot.SaveFamilyDiagnostic(ctx.GetContext(), c.publication.DB, c.publication.Lease, id, "SUITE_PENDING", "SUITE_PENDING", 0); err != nil {
+					return err
+				}
 				c.incomplete++
 				continue
 			}

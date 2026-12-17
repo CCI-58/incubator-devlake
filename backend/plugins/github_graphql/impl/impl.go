@@ -81,6 +81,7 @@ func (p GithubGraphql) GetTablesInfo() []dal.Tabler {
 		&models.GithubDeployment{},
 		&jobsnapshot.Record{},
 		&jobsnapshot.TaskObservation{},
+		&jobsnapshot.FamilyDiagnostic{},
 		&jobsnapshot.RunWorkset{},
 		&jobsnapshot.RunWorkItem{},
 		&jobsnapshot.ScopeFence{},

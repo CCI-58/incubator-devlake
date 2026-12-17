@@ -145,7 +145,9 @@ func TestReprobeBudgetMysqlSharedAcrossRestartsAndRequests(t *testing.T) {
 	}
 	// A new DAL models restart. The same durable request has no fresh allowance.
 	restarted := dalgorm.NewDalgorm(database)
-	ok, e := ReserveProbe(restarted, 52, "request-a", 5000)
+	var reason string
+	ok, e := reserveProbeReason(restarted, 52, "request-a", 5000, nil, nil, &reason)
+	require.Equal(t, "REQUEST_BUDGET", reason)
 	require.Nil(t, e)
 	require.False(t, ok)
 	for i := 0; i < 100; i++ {
@@ -158,7 +160,8 @@ func TestReprobeBudgetMysqlSharedAcrossRestartsAndRequests(t *testing.T) {
 		require.Nil(t, e)
 		require.True(t, ok)
 	}
-	ok, e = ReserveProbe(restarted, 52, "request-c", 5000)
+	ok, e = reserveProbeReason(restarted, 52, "request-c", 5000, nil, nil, &reason)
+	require.Equal(t, "CONNECTION_BUDGET", reason)
 	require.Nil(t, e)
 	require.False(t, ok, "shared 5 percent limit exceeded")
 	ok, e = ReserveProbe(restarted, 52, "ui-recheck", 10000)
@@ -213,7 +216,9 @@ func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
 	a.Attempt = 1
 	a.Run = 12
 	started := false
-	ok, e := reserveProbe(db, 52, "one", 320, &a, &started)
+	var reason string
+	ok, e := reserveProbeReason(db, 52, "one", 320, &a, &started, &reason)
+	require.Equal(t, "QUEUE_WAIT", reason)
 	require.Nil(t, e)
 	require.False(t, ok, "later run cannot jump FIFO")
 	var window ReprobeBudget
@@ -225,7 +230,8 @@ func TestReprobeQueueMysqlFairAcrossScopesAndRestart(t *testing.T) {
 		require.Nil(t, e)
 		require.True(t, ok)
 	}
-	ok, e = reserveProbe(db, 52, "one", 320, &a, &started)
+	ok, e = reserveProbeReason(db, 52, "one", 320, &a, &started, &reason)
+	require.Equal(t, "SCOPE_BUDGET", reason)
 	require.Nil(t, e)
 	require.False(t, ok, "busy repository cannot spend the other's slice")
 	b := a
