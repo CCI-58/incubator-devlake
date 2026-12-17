@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -195,6 +196,12 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 		}
 		restCalls.Add(1)
 		switch r.URL.Path {
+		case "/repositories/100/actions/runs/997", "/repositories/100/actions/runs/998":
+			run, attempt := 997, 1
+			if strings.HasSuffix(r.URL.Path, "/998") {
+				run, attempt = 998, -1
+			}
+			_, _ = fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"status":"queued","created_at":"2026-12-14T00:00:00Z","check_suite_id":0,"check_suite_node_id":"","repository":{"id":100,"full_name":"owner/repo"}}`, run, attempt)
 		case "/repositories/100/actions/runs/999":
 			w.WriteHeader(404)
 		case "/repositories/100/actions/runs/1":
@@ -378,6 +385,26 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed)
 	require.NoError(t, jobsnapshot.CompleteProbe(context.Background(), db, driver.publication.Lease, recovered))
+	// HTTP 200 with an incomplete suite (or invalid attempt) remains pending;
+	// diagnostics must not turn it into a valid identity or a task error.
+	for _, runID := range []int64{997, 998} {
+		pendingID := unknownID
+		pendingID.Run = runID
+		got, known, pendingErr := jobsnapshot.RecoverRunIdentity(context.Background(), db, driver.publication.Lease, pendingID, endpoint, httpClient, time.Second, 5000)
+		require.NoError(t, pendingErr)
+		require.False(t, known)
+		require.Zero(t, got.Attempt)
+		var pending jobsnapshot.FamilyDiagnostic
+		require.NoError(t, db.First(&pending, dal.Where("task=? AND run=?", 20, runID)))
+		require.Equal(t, "IDENTITY_PENDING", pending.Outcome)
+		require.Equal(t, "IDENTITY_UNKNOWN", pending.Trigger)
+		require.Zero(t, pending.Attempt)
+		require.Equal(t, http.StatusOK, pending.HTTPStatus)
+		require.NotNil(t, pending.NextProbe)
+		var target jobsnapshot.ProbeTarget
+		require.NoError(t, db.First(&target, dal.Where("connection=? AND repository_id=? AND run=?", 1, 100, runID)))
+		require.Zero(t, target.Attempt)
+	}
 	// An unlisted ID lacking an observed attempt must withhold success, while
 	// keeping the healthy family's rows. No fabricated API identity is used.
 	require.Nil(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))

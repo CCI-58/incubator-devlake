@@ -88,6 +88,9 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	id.Repository = parent.Repository.FullName
 	id.Attempt, id.Suite, id.SuiteNode = parent.Attempt, parent.Suite, parent.SuiteNode
 	if !id.valid() {
+		// A partial or malformed parent is still an unknown identity. Keep the
+		// same attempt-zero sentinel used by scheduling and diagnostics.
+		id.Attempt = 0
 		if err := deferIdentityProbe(ctx, db, lease, id, time.Now().UTC()); err != nil {
 			return id, false, err
 		}
