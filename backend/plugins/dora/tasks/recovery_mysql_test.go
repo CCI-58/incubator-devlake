@@ -25,8 +25,10 @@ import (
 	"github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/models/common"
 	"github.com/apache/incubator-devlake/core/models/domainlayer"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/code"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/crossdomain"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/devops"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/ticket"
 	"github.com/apache/incubator-devlake/core/plugin"
 	contextimpl "github.com/apache/incubator-devlake/impls/context"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
@@ -57,7 +59,7 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name)
-	tables := []interface{}{&devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}, &devops.CICDDeployment{}, &devops.CicdDeploymentCommit{}, &metricrecovery.Deployment{}, &metricrecovery.DeploymentCommit{}, &crossdomain.ProjectMapping{}, &models.Task{}, &models.Pipeline{}, &jobsnapshot.Record{}, &jobsnapshot.FamilyProgress{}}
+	tables := []interface{}{&code.PullRequest{}, &code.PullRequestCommit{}, &code.PullRequestComment{}, &code.CommitsDiff{}, &ticket.Incident{}, &crossdomain.ProjectPrMetric{}, &crossdomain.ProjectIncidentDeploymentRelationship{}, &metricrecovery.PrMetric{}, &metricrecovery.IncidentDeployment{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}, &devops.CICDDeployment{}, &devops.CicdDeploymentCommit{}, &metricrecovery.Deployment{}, &metricrecovery.DeploymentCommit{}, &crossdomain.ProjectMapping{}, &models.Task{}, &models.Pipeline{}, &jobsnapshot.Record{}, &jobsnapshot.FamilyProgress{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	require.NoError(t, database.Exec("DROP TABLE IF EXISTS _devlake_cci_collection_receipts").Error)
@@ -74,13 +76,21 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 		require.NoError(t, database.Create(&devops.CICDPipeline{DomainEntity: domainlayer.DomainEntity{Id: id}, CicdScopeId: scope, Type: devops.DEPLOYMENT, Result: devops.RESULT_SUCCESS, Environment: devops.PRODUCTION, TaskDatesInfo: devops.TaskDatesInfo{CreatedDate: date.Add(-time.Hour), StartedDate: &date, FinishedDate: &date}}).Error)
 		require.NoError(t, database.Create(&devops.CiCDPipelineCommit{PipelineId: id, CommitSha: id, RepoUrl: "https://example.invalid/repo", RepoId: scope}).Error)
 	}
+	require.NoError(t, database.Create(&crossdomain.ProjectMapping{ProjectName: "project1", Table: "repos", RowId: scope}).Error)
+	require.NoError(t, database.Create(&crossdomain.ProjectMapping{ProjectName: "project1", Table: "boards", RowId: "board1"}).Error)
+	merged := finished.Add(30 * time.Minute)
+	incidentDate := finished.Add(2 * time.Hour)
+	resolved := finished.Add(3 * time.Hour)
+	require.NoError(t, database.Create(&code.PullRequest{DomainEntity: domainlayer.DomainEntity{Id: "pr1"}, BaseRepoId: scope, CreatedDate: finished.Add(-time.Hour), MergedDate: &merged, MergeCommitSha: "merge1"}).Error)
+	require.NoError(t, database.Create(&code.CommitsDiff{NewCommitSha: "github:GithubRun:1:100:12", OldCommitSha: "github:GithubRun:1:100:11", CommitSha: "merge1"}).Error)
+	require.NoError(t, database.Create(&ticket.Incident{DomainEntity: domainlayer.DomainEntity{Id: "incident1"}, ScopeId: "board1", Table: "boards", CreatedDate: &incidentDate, ResolutionDate: &resolved}).Error)
 	run := func(generation uint64, version int) {
 		if version != 0 {
 			require.NoError(t, database.Create(&models.Pipeline{Model: common.Model{ID: generation}, Status: models.TASK_RUNNING}).Error)
 			require.NoError(t, database.Create(&models.Task{Model: common.Model{ID: generation + 1}, PipelineId: generation, Plugin: "dora", Status: models.TASK_RUNNING}).Error)
 			require.NoError(t, database.Exec("INSERT INTO _devlake_cci_collection_receipts VALUES(?,?,false)", uuid.NewString(), generation).Error)
 		}
-		metas := []plugin.SubTaskMeta{DeploymentGeneratorMeta, DeploymentCommitsGeneratorMeta, EnrichPrevSuccessDeploymentCommitMeta}
+		metas := []plugin.SubTaskMeta{DeploymentGeneratorMeta, DeploymentCommitsGeneratorMeta, EnrichPrevSuccessDeploymentCommitMeta, CalculateChangeLeadTimeMeta, ConnectIncidentToDeploymentMeta}
 		names := map[string]bool{}
 		for _, meta := range metas {
 			names[meta.Name] = true
@@ -101,6 +111,13 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 	var prior []devops.CicdDeploymentCommit
 	require.NoError(t, database.Order("id").Find(&prior).Error)
 	require.Len(t, prior, 2)
+	var priorPr crossdomain.ProjectPrMetric
+	var priorIncident crossdomain.ProjectIncidentDeploymentRelationship
+	require.NoError(t, database.First(&priorPr).Error)
+	require.NoError(t, database.First(&priorIncident).Error)
+	require.NotNil(t, priorPr.PrDeployTime)
+	require.EqualValues(t, 30, *priorPr.PrDeployTime)
+	require.Equal(t, prior[1].CicdDeploymentId, priorIncident.DeploymentId)
 	require.NoError(t, database.Create(&jobsnapshot.FamilyProgress{Task: 20, Run: 11, Connection: 1, RepositoryID: 100, Attempt: 1, Generation: 7}).Error)
 	require.NoError(t, database.Create(&jobsnapshot.Record{ObservedAt: finished, Connection: 1, RepositoryID: 100, Run: 11, Attempt: 1, State: string(jobsnapshot.Complete), CompleteTask: 20, CompletePipeline: 10, Generation: 7}).Error)
 	run(10, 1)
@@ -110,6 +127,12 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 	require.Equal(t, prior[0].Id, recovery[0].Id)
 	require.Equal(t, prior[0].FinishedDate, recovery[0].FinishedDate)
 	require.Empty(t, recovery[0].PrevSuccessDeploymentCommitId)
+	var isolatedPr metricrecovery.PrMetric
+	var isolatedIncident metricrecovery.IncidentDeployment
+	require.NoError(t, database.Where("recovery_pipeline=10").First(&isolatedPr).Error)
+	require.NoError(t, database.Where("recovery_pipeline=10").First(&isolatedIncident).Error)
+	require.Nil(t, isolatedPr.PrDeployTime, "missing deployment must not borrow the legacy result")
+	require.Equal(t, prior[0].CicdDeploymentId, isolatedIncident.DeploymentId)
 	var after []devops.CicdDeploymentCommit
 	require.NoError(t, database.Order("id").Find(&after).Error)
 	require.Equal(t, prior, after)
@@ -128,4 +151,16 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 	require.Equal(t, int64(1), count)
 	require.NoError(t, database.Order("id").Find(&after).Error)
 	require.Equal(t, prior, after)
+	isolatedPr = metricrecovery.PrMetric{}
+	isolatedIncident = metricrecovery.IncidentDeployment{}
+	require.NoError(t, database.Where("recovery_pipeline=30").First(&isolatedPr).Error)
+	require.NoError(t, database.Where("recovery_pipeline=30").First(&isolatedIncident).Error)
+	require.Equal(t, priorPr.PrDeployTime, isolatedPr.PrDeployTime)
+	require.Equal(t, priorIncident.DeploymentId, isolatedIncident.DeploymentId)
+	var preservedPr crossdomain.ProjectPrMetric
+	var preservedIncident crossdomain.ProjectIncidentDeploymentRelationship
+	require.NoError(t, database.First(&preservedPr).Error)
+	require.NoError(t, database.First(&preservedIncident).Error)
+	require.Equal(t, priorPr, preservedPr)
+	require.Equal(t, priorIncident, preservedIncident)
 }
