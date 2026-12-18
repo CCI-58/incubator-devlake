@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# GitHub recovery request cursor
+# GitHub recovery request cursor and downstream execution
 
 The bounded recovery collector uses the root request and at most three child
 requests, each with 100 HTTP reservations. After the root was exhausted,
@@ -56,3 +56,26 @@ counted as zero, and collection failure is not rewritten as success.
 After merge, use the exact CI-built main commit/image together with CCI's
 supported-version pin and the GitOps image pin. Finish or safely terminate the
 existing writer before deployment; do not reset its persisted quotas to retry.
+
+## Downstream runner identity
+
+The same pipeline finished at 13:30:17 UTC with 1,625 unconfirmed families. The
+first DORA task failed separately with `metric recovery requires runner identity
+and full collection`, despite `full_sync=1` and `skip_collectors=0`. Its journal
+had no entries, while the GitHub task had 63. The global diagnostic observation
+flag was not enabled in the deployment.
+
+The runner already attaches its journal unconditionally for explicit GitHub
+snapshot and Jira period modes. It now does the same for DORA/refdiff with exact
+numeric `cciMetricRecoveryVersion=1`. Legacy and unknown modes keep the original
+flag behavior. Missing persisted runner IDs are still refused. The isolated
+metric output guard still requires actual full collection and an active receipt;
+it never trusts identity supplied in public options.
+
+Runner tests pass the actual wrapped subtask context to `metricrecovery.Pipeline`
+with the global flag disabled. Both DORA and refdiff obtain the real generation;
+incremental collection, inactive receipt, missing runner identity, unsupported
+version and unrelated plugins remain rejected. This failure had also prevented
+CCI from classifying the pipeline as a GitHub-only incompleteness failure, so
+Jira/Sonar values were retained with EVIDENCE_ERROR rather than updated. Fixing
+the runner identity is necessary before repeating that non-regression check.
