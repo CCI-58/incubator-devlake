@@ -32,6 +32,7 @@ import (
 	"github.com/apache/incubator-devlake/impls/dalgorm"
 	"github.com/apache/incubator-devlake/impls/logruslog"
 	"github.com/apache/incubator-devlake/plugins/github_graphql/tasks/jobsnapshot"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
@@ -77,7 +78,7 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 		if version != 0 {
 			require.NoError(t, database.Create(&models.Pipeline{Model: common.Model{ID: generation}, Status: models.TASK_RUNNING}).Error)
 			require.NoError(t, database.Create(&models.Task{Model: common.Model{ID: generation + 1}, PipelineId: generation, Plugin: "dora", Status: models.TASK_RUNNING}).Error)
-			require.NoError(t, database.Exec("INSERT INTO _devlake_cci_collection_receipts VALUES(?,?,false)", name+time.Now().Format("150405.000000000"), generation).Error)
+			require.NoError(t, database.Exec("INSERT INTO _devlake_cci_collection_receipts VALUES(?,?,false)", uuid.NewString(), generation).Error)
 		}
 		metas := []plugin.SubTaskMeta{DeploymentGeneratorMeta, DeploymentCommitsGeneratorMeta, EnrichPrevSuccessDeploymentCommitMeta}
 		names := map[string]bool{}
