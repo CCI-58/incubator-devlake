@@ -63,7 +63,7 @@ func TestRecoveryMysqlContinuationOnlyForKnownFinalizerAndIsolatedOutputs(t *tes
 	require.NoError(t, database.Create(&stages).Error)
 	require.NoError(t, database.Create(&events).Error)
 	require.NoError(t, database.Create(&collectionReceiptRow{Request: payload.Request, Pipeline: 10, Blueprint: 159}).Error)
-	require.NoError(t, database.Create(&githubfamilies.Observation{Task: 20, Pipeline: 10, Payload: string(body), Hash: fmt.Sprintf("%x", sha256.Sum256(body))}).Error)
+	require.NoError(t, database.Create(&githubfamilies.Observation{RecordedAt: task.CreatedAt, Task: 20, Pipeline: 10, Payload: string(body), Hash: fmt.Sprintf("%x", sha256.Sum256(body))}).Error)
 	metric := models.Task{Model: common.Model{ID: 21}, PipelineId: 10, Plugin: "dora", Status: models.TASK_CREATED, Options: map[string]interface{}{"cciMetricRecoveryVersion": 1}}
 	require.NoError(t, database.Create(&metric).Error)
 	require.True(t, canContinueGithubRecovery(10, []uint64{20}))

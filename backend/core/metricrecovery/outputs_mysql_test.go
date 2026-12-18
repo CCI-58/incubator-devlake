@@ -27,6 +27,7 @@ import (
 	"gorm.io/gorm"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestRecoveryMysqlOutputsPreservePriorGenerationAndLegacy(t *testing.T) {
@@ -45,7 +46,7 @@ func TestRecoveryMysqlOutputsPreservePriorGenerationAndLegacy(t *testing.T) {
 	require.NoError(t, database.Migrator().DropTable(&DeploymentCommit{}, &devops.CicdDeploymentCommit{}))
 	require.NoError(t, database.AutoMigrate(&DeploymentCommit{}, &devops.CicdDeploymentCommit{}))
 	db := dalgorm.NewDalgorm(database)
-	original := devops.CicdDeploymentCommit{DomainEntity: domainlayer.DomainEntity{Id: "run:repo"}, CommitSha: "abc", RepoUrl: "https://example.invalid/repo", Environment: devops.PRODUCTION, Result: devops.RESULT_SUCCESS}
+	original := devops.CicdDeploymentCommit{TaskDatesInfo: devops.TaskDatesInfo{CreatedDate: time.Now().UTC()}, DomainEntity: domainlayer.DomainEntity{Id: "run:repo"}, CommitSha: "abc", RepoUrl: "https://example.invalid/repo", Environment: devops.PRODUCTION, Result: devops.RESULT_SUCCESS}
 	require.NoError(t, db.Create(&original))
 	require.NoError(t, db.Create(Output(&original, 10)))
 	original.Result = devops.RESULT_FAILURE

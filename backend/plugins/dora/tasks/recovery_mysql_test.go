@@ -99,7 +99,7 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 	require.NoError(t, database.Order("id").Find(&prior).Error)
 	require.Len(t, prior, 2)
 	require.NoError(t, database.Create(&jobsnapshot.FamilyProgress{Task: 20, Run: 11, Connection: 1, RepositoryID: 100, Attempt: 1, Generation: 7}).Error)
-	require.NoError(t, database.Create(&jobsnapshot.Record{Connection: 1, RepositoryID: 100, Run: 11, Attempt: 1, State: string(jobsnapshot.Complete), CompleteTask: 20, CompletePipeline: 10, Generation: 7}).Error)
+	require.NoError(t, database.Create(&jobsnapshot.Record{ObservedAt: finished, Connection: 1, RepositoryID: 100, Run: 11, Attempt: 1, State: string(jobsnapshot.Complete), CompleteTask: 20, CompletePipeline: 10, Generation: 7}).Error)
 	run(10, 1)
 	var recovery []metricrecovery.DeploymentCommit
 	require.NoError(t, database.Where("recovery_pipeline=10").Find(&recovery).Error)
@@ -114,7 +114,7 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 	require.NoError(t, database.Model(&jobsnapshot.Record{}).Where("run=11").Updates(map[string]interface{}{"complete_pipeline": 30, "complete_task": 40}).Error)
 	require.NoError(t, database.Create(&jobsnapshot.FamilyProgress{Task: 40, Run: 11, Connection: 1, RepositoryID: 100, Attempt: 1, Generation: 7}).Error)
 	require.NoError(t, database.Create(&jobsnapshot.FamilyProgress{Task: 40, Run: 12, Connection: 1, RepositoryID: 100, Attempt: 1, Generation: 8}).Error)
-	require.NoError(t, database.Create(&jobsnapshot.Record{Connection: 1, RepositoryID: 100, Run: 12, Attempt: 1, State: string(jobsnapshot.Complete), CompleteTask: 40, CompletePipeline: 30, Generation: 8}).Error)
+	require.NoError(t, database.Create(&jobsnapshot.Record{ObservedAt: finished, Connection: 1, RepositoryID: 100, Run: 12, Attempt: 1, State: string(jobsnapshot.Complete), CompleteTask: 40, CompletePipeline: 30, Generation: 8}).Error)
 	run(30, 1)
 	recovery = nil
 	require.NoError(t, database.Where("recovery_pipeline=30").Order("id").Find(&recovery).Error)
