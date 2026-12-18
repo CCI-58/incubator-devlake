@@ -26,10 +26,10 @@ import (
 
 type GithubJob struct {
 	common.NoPKModel
-	ConnectionId  uint64         `gorm:"primaryKey"`
-	RepoId        int            `gorm:"primaryKey"`
+	ConnectionId  uint64         `gorm:"primaryKey;index:idx_github_jobs_run,priority:1"`
+	RepoId        int            `gorm:"primaryKey;index:idx_github_jobs_run,priority:2"`
 	ID            int            `json:"id" gorm:"primaryKey;autoIncrement:false"`
-	RunID         int            `json:"run_id"`
+	RunID         int            `json:"run_id" gorm:"index:idx_github_jobs_run,priority:3"`
 	RunURL        string         `json:"run_url" gorm:"type:varchar(255)"`
 	NodeID        string         `json:"node_id" gorm:"type:varchar(255)"`
 	HeadSha       string         `json:"head_sha" gorm:"type:varchar(255)"`
