@@ -85,12 +85,18 @@ func (familyPluginFixture) RootPkgPath() string {
 func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testing.T) {
 	for _, newerParent := range []bool{false, true} {
 		t.Run(fmt.Sprintf("newer-parent=%v", newerParent), func(t *testing.T) {
-			testBatchJobsPublicationMysqlRecovery(t, newerParent)
+			testBatchJobsPublicationMysqlRecovery(t, newerParent, false)
 		})
 	}
 }
 
-func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
+func TestBatchJobsRecoveryModeMysqlPublicationAndFrozenRestart(t *testing.T) {
+	for _, newerParent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newer-parent=%v", newerParent), func(t *testing.T) { testBatchJobsPublicationMysqlRecovery(t, newerParent, true) })
+	}
+}
+
+func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent, recovery bool) {
 	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("isolated MySQL not configured")
@@ -104,7 +110,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
-	tables := []interface{}{&jobsnapshot.FamilyDiagnostic{}, &jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	tables := []interface{}{&jobsnapshot.RecoveryRequest{}, &jobsnapshot.FamilyProgress{}, &githubfamilies.Dependency{}, &jobsnapshot.FamilyDiagnostic{}, &jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, sql := range []string{
@@ -134,6 +140,9 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	repo.ConnectionId = 1
 	require.Nil(t, db.Create(&repo))
 	options := map[string]interface{}{"cciJobSnapshotVersion": 1, "connectionId": 1, "githubId": 100, "pipelineId": 999, "taskId": 999}
+	if recovery {
+		options["cciJobRecoveryVersion"] = 1
+	}
 	hash, err := jobsnapshot.OptionsHash(options)
 	require.NoError(t, err)
 	require.Nil(t, db.Create(&core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}))
@@ -253,7 +262,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	graph, graphErr := helper.CreateAsyncGraphqlClient(familyTestContext{}, graphql.NewClient(endpoint+"/graphql", httpClient), logruslog.Global, nil)
 	require.Nil(t, graphErr)
 	defer graph.Release()
-	publication := &FamilyPublication{DB: db, Lease: lease, Data: &githubTasks.GithubTaskData{Options: &githubTasks.GithubOptions{ConnectionId: 1, GithubId: 100}, RegexEnricher: helper.NewRegexEnricher(), GraphqlClient: graph}, Origin: common.RawDataOrigin{RawDataTable: "_raw_github_snapshot_candidates", RawDataParams: "connection1/repo100"}, RESTEndpoint: endpoint, RESTClient: httpClient, RESTTimeout: time.Second, RESTLimit: 5000}
+	publication := &FamilyPublication{Recovery: recovery, DB: db, Lease: lease, Data: &githubTasks.GithubTaskData{Options: &githubTasks.GithubOptions{ConnectionId: 1, GithubId: 100}, RegexEnricher: helper.NewRegexEnricher(), GraphqlClient: graph}, Origin: common.RawDataOrigin{RawDataTable: "_raw_github_snapshot_candidates", RawDataParams: "connection1/repo100"}, RESTEndpoint: endpoint, RESTClient: httpClient, RESTTimeout: time.Second, RESTLimit: 5000}
 	outcome, err := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime)
 	require.NoError(t, err)
 	require.Equal(t, 1, outcome.Complete)
@@ -374,6 +383,19 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var replayed jobsnapshot.Record
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed, "restart cannot advance a completed family's generation or observation")
+	if recovery {
+		var payload githubfamilies.ObservationPayload
+		require.NoError(t, json.Unmarshal([]byte(frozen.Payload), &payload))
+		require.NotNil(t, payload.Recovery)
+		require.Equal(t, 1, payload.Recovery.DependencyVersion)
+		calls := restCalls.Load()
+		resumed := makeDriver()
+		require.NoError(t, runStage(resumed.Finalize))
+		require.Equal(t, calls, restCalls.Load(), "frozen recovery resume must perform no HTTP")
+		require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
+		require.Error(t, runStage(makeDriver().Finalize), "frozen evidence must not bypass cancellation")
+		return
+	}
 	// Legacy identity lookup spends the shared durable budget and checkpoints
 	// only metadata. It does not change already published run/Jobs or evidence.
 	unknownID := input.Identity

@@ -73,7 +73,8 @@ func githubRecoveryStatus(receipt collectionReceiptRow, pipeline *models.Pipelin
 		dal.Select(`COUNT(*) AS selected, COALESCE(SUM(EXISTS(SELECT 1 FROM _tool_github_family_progress f
  JOIN _tool_github_job_snapshots s ON s.connection=f.connection AND s.repository_id=f.repository_id AND s.run=f.run AND s.attempt=f.attempt
  WHERE f.task=ws.task AND f.run=w.run_id AND f.connection=w.connection AND f.repository_id=w.repository_id
- AND s.state='COMPLETE' AND s.complete_task=f.task AND s.complete_pipeline=? AND s.generation=f.generation)),0) AS confirmed`, receipt.Pipeline))
+ AND s.state='COMPLETE' AND s.complete_task=f.task AND s.complete_pipeline=? AND s.generation=f.generation
+ AND NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots n WHERE n.connection=s.connection AND n.repository_id=s.repository_id AND n.run=s.run AND n.attempt>s.attempt))),0) AS confirmed`, receipt.Pipeline))
 	if err != nil || count.Confirmed > count.Selected {
 		return nil
 	}
