@@ -30,5 +30,6 @@ func All() []plugin.MigrationScript {
 		new(addReprobeListing),
 		new(addIdentityGap),
 		new(addFamilyDiagnostics),
+		new(addRecoveryRequests),
 	}
 }

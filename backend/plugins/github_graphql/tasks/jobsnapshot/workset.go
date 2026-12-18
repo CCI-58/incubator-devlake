@@ -233,8 +233,8 @@ func stageRunWorkset(ctx context.Context, db dal.Dal, lease Lease, rows []json.R
 // Undated IDs are included, but remote identity recovery uses the same durable
 // quota and FIFO as other missing targets; it is not an unbounded remote scan. Unlisted selected items reconcile their snapshot or
 // tool rows; they cannot be skipped or treated as successful zero-job runs.
-func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, limit int) ([]RunWorkItem, errors.Error) {
-	if db == nil || after < 0 || limit < 1 || limit > 100 {
+func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, limit int, listed ...bool) ([]RunWorkItem, errors.Error) {
+	if len(listed) > 1 || db == nil || after < 0 || limit < 1 || limit > 100 {
 		return nil, errors.BadInput.New("invalid GitHub workset page")
 	}
 	tx := db.Begin()
@@ -249,7 +249,11 @@ func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, l
 	if work.Task != lease.Task || work.Request != lease.Request || !work.Sealed {
 		return nil, errors.Default.New("GitHub run enumeration is incomplete")
 	}
-	cursor, err := tx.Cursor(dal.From(&RunWorkItem{}), worksetWhere(lease), dal.Where("run_id>? AND selected=?", after, true), dal.Orderby("run_id ASC"), dal.Limit(limit))
+	membership := dal.Where("selected=?", true)
+	if len(listed) == 1 {
+		membership = dal.Where("listed=?", listed[0])
+	}
+	cursor, err := tx.Cursor(dal.From(&RunWorkItem{}), worksetWhere(lease), membership, dal.Where("run_id>? AND selected=?", after, true), dal.Orderby("run_id ASC"), dal.Limit(limit))
 	if err != nil {
 		return nil, err
 	}

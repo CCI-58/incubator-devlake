@@ -80,6 +80,20 @@ func freezeTaskObservation(ctx context.Context, db dal.Dal, lease Lease, executi
 		OptionsHash: lease.OptionsHash, Generation: lease.Generation, FullSync: execution.FullSync, RequestedSince: execution.RequestedSince,
 		From: work.From, Until: work.Until, ListingDigest: work.Digest, Listed: work.Count, Selected: selected,
 		UnknownDateCount: work.UnknownDateCount, Unconfirmed: unconfirmed, PlannedSubtasks: task.Subtasks}
+	options, _ := json.Marshal(task.Options)
+	var configured struct {
+		Recovery int `json:"cciJobRecoveryVersion"`
+	}
+	if err := json.Unmarshal(options, &configured); err != nil {
+		return errors.Convert(err)
+	}
+	if configured.Recovery == 1 {
+		summary, err := freezeRecoverySummary(tx, lease, unconfirmed)
+		if err != nil {
+			return err
+		}
+		payload.Recovery = summary
+	}
 	raw, marshalErr := json.Marshal(payload)
 	if marshalErr != nil {
 		return errors.Convert(marshalErr)
@@ -106,4 +120,68 @@ func freezeTaskObservation(ctx context.Context, db dal.Dal, lease Lease, executi
 		return errors.Convert(ctx.Err())
 	}
 	return tx.Commit()
+}
+
+func freezeRecoverySummary(tx dal.Transaction, lease Lease, unconfirmed int64) (*githubfamilies.RecoverySummary, errors.Error) {
+	result := &githubfamilies.RecoverySummary{Version: 1, Reasons: map[string]int64{}}
+	var requests []RecoveryRequest
+	if err := tx.All(&requests, dal.Where("connection=? AND root=?", lease.Connection, lease.Request), dal.Orderby("ordinal ASC")); err != nil {
+		return nil, err
+	}
+	for _, request := range requests {
+		if request.Ordinal < 0 || request.Ordinal > 3 || request.Instance != lease.Instance || request.Pipeline != lease.Pipeline {
+			return nil, errors.Default.New("recovery lineage changed")
+		}
+		if request.Ordinal > result.AdditionalRequests {
+			result.AdditionalRequests = request.Ordinal
+		}
+		deadline := request.Deadline
+		result.Deadline = &deadline
+		var usage ReprobeRequestUsage
+		err := tx.First(&usage, dal.Where("connection=? AND request=?", lease.Connection, request.Request))
+		if tx.IsErrorNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if usage.Used < 0 || usage.Used > 100 {
+			return nil, errors.Default.New("recovery request exceeded its limit")
+		}
+		result.ReservedRequests += int64(usage.Used)
+	}
+	cursor, err := tx.RawCursor(`SELECT CASE WHEN d.outcome IS NULL OR d.outcome='COMPLETE' THEN 'UNKNOWN' ELSE d.outcome END AS reason,COUNT(*)
+ FROM _tool_github_run_work_items w
+ LEFT JOIN _tool_github_family_diagnostics d ON d.task=? AND d.run=w.run_id AND d.connection=w.connection AND d.repository_id=w.repository_id
+ WHERE w.connection=? AND w.repository_id=? AND w.selected=true
+ AND NOT EXISTS (SELECT 1 FROM _tool_github_family_progress p
+ JOIN _tool_github_job_snapshots s ON s.connection=p.connection AND s.repository_id=p.repository_id AND s.run=p.run AND s.attempt=p.attempt
+ WHERE p.task=? AND p.connection=w.connection AND p.repository_id=w.repository_id AND p.run=w.run_id
+ AND s.state='COMPLETE' AND s.complete_task=p.task AND s.complete_pipeline=? AND s.generation=p.generation
+ AND NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots n WHERE n.connection=s.connection AND n.repository_id=s.repository_id AND n.run=s.run AND n.attempt>s.attempt))
+ GROUP BY reason`, lease.Task, lease.Connection, lease.RepositoryID, lease.Task, lease.Pipeline)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close()
+	var total int64
+	for cursor.Next() {
+		var reason string
+		var count int64
+		if err := cursor.Scan(&reason, &count); err != nil {
+			return nil, errors.Convert(err)
+		}
+		if reason != "UNKNOWN" && !validDiagnosticOutcome(reason) {
+			return nil, errors.Default.New("unknown recovery outcome")
+		}
+		result.Reasons[reason] = count
+		total += count
+	}
+	if err := cursor.Err(); err != nil {
+		return nil, errors.Convert(err)
+	}
+	if total != unconfirmed {
+		return nil, errors.Default.New("recovery outcome count changed")
+	}
+	return result, nil
 }

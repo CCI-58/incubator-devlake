@@ -1,0 +1,175 @@
+/*
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements.  See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package jobsnapshot
+
+import (
+	"context"
+	"github.com/apache/incubator-devlake/core/dal"
+	"github.com/apache/incubator-devlake/core/errors"
+	core "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/models/common"
+	"github.com/apache/incubator-devlake/impls/dalgorm"
+	githubModels "github.com/apache/incubator-devlake/plugins/github/models"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+	"os"
+	"testing"
+	"time"
+)
+
+func recoveryFixture(t *testing.T) (dal.Dal, *gorm.DB, Lease) {
+	t.Helper()
+	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("isolated MySQL not configured")
+	}
+	dalgorm.Init("isolated-jobs-snapshot-test-secret")
+	database, e := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	require.NoError(t, e)
+	raw, e := database.DB()
+	require.NoError(t, e)
+	t.Cleanup(func() { _ = raw.Close() })
+	var databaseName string
+	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
+	require.Equal(t, "lake_sourcecontrol_test", databaseName)
+	tables := []interface{}{&RecoveryRequest{}, &FamilyProgress{}, &ReprobeBudget{}, &ReprobeRequestUsage{}, &ProbeScopeBudget{}, &FamilyDiagnostic{}, &Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	require.NoError(t, database.Migrator().DropTable(tables...))
+	require.NoError(t, database.AutoMigrate(tables...))
+	for _, query := range []string{
+		"DROP TABLE IF EXISTS _devlake_cci_source_control",
+		"CREATE TABLE _devlake_cci_source_control(id BIGINT PRIMARY KEY,held BOOLEAN,blueprints TEXT)",
+		"INSERT INTO _devlake_cci_source_control VALUES(1,false,'[]')",
+		"DROP TABLE IF EXISTS _devlake_cci_collection_instance",
+		"CREATE TABLE _devlake_cci_collection_instance(id BIGINT PRIMARY KEY,instance VARCHAR(36))",
+		"INSERT INTO _devlake_cci_collection_instance VALUES(1,'11111111-1111-4111-8111-111111111111')",
+		"DROP TABLE IF EXISTS _devlake_cci_collection_receipts",
+		"CREATE TABLE _devlake_cci_collection_receipts(request VARCHAR(36) PRIMARY KEY,blueprint BIGINT,pipeline BIGINT,cancel_requested BOOLEAN)",
+		"INSERT INTO _devlake_cci_collection_receipts VALUES('22222222-2222-4222-8222-222222222222',159,10,false)",
+	} {
+		require.NoError(t, database.Exec(query).Error)
+	}
+	t.Cleanup(func() {
+		// These are isolated test fixtures, not the server's production schema.
+		for _, table := range []string{"_devlake_cci_source_control", "_devlake_cci_collection_instance", "_devlake_cci_collection_receipts"} {
+			require.NoError(t, database.Migrator().DropTable(table))
+		}
+	})
+	db := dalgorm.NewDalgorm(database)
+	connection := githubModels.GithubConnection{}
+	connection.ID = 52
+	connection.Token = "fixture-principal-a"
+	require.Nil(t, db.Create(&connection))
+	options := map[string]interface{}{"connectionId": 52, "githubId": 100, "cciJobSnapshotVersion": 1, "cciJobRecoveryVersion": 1}
+	hash, e := OptionsHash(options)
+	require.NoError(t, e)
+	pipeline := core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}
+	task := core.Task{Model: common.Model{ID: 20}, PipelineId: 10, Plugin: "github_graphql", Status: core.TASK_RUNNING, Options: options}
+	require.Nil(t, db.Create(&pipeline))
+	require.Nil(t, db.Create(&task))
+	lease := Lease{Instance: "11111111-1111-4111-8111-111111111111", Request: "22222222-2222-4222-8222-222222222222", Pipeline: 10, Task: 20, Connection: 52, RepositoryID: 100, OptionsHash: hash, Principal: PrincipalHash(connection.Endpoint, connection.Token)}
+
+	owned, err := AcquireScope(context.Background(), db, lease)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&RunWorkset{Connection: 52, RepositoryID: 100, Task: 20, Request: owned.Request, Sealed: true, From: time.Now().UTC().Add(-24 * time.Hour), Until: time.Now().UTC()}))
+	require.NoError(t, db.Create(&RunWorkItem{Connection: 52, RepositoryID: 100, RunID: fixture.Run, Listed: true, Selected: true}))
+	require.NoError(t, QueueProbe(context.Background(), db, owned, fixture, time.Now().UTC().Add(-time.Minute)))
+	return db, database, owned
+}
+
+func TestRecoveryMysqlBoundedAcrossRestartWindowsAndCancellation(t *testing.T) {
+	db, database, lease := recoveryFixture(t)
+	started := false
+	var reason string
+	for i := 0; i < 250; i++ {
+		ok, err := ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+		require.NoError(t, err)
+		require.True(t, ok, "request %d: %s", i, reason)
+	}
+	ok, err := ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, "CONNECTION_BUDGET", reason)
+	require.NoError(t, database.Exec("UPDATE _tool_github_reprobe_budgets SET started_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 2 HOUR)").Error)
+	// A new DAL and resolver invocation use exactly the same child request IDs.
+	db = dalgorm.NewDalgorm(database)
+	started = false
+	for i := 250; i < 400; i++ {
+		ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+		require.NoError(t, err)
+		require.True(t, ok, "request %d: %s", i, reason)
+	}
+	ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, "RECOVERY_EXHAUSTED", reason)
+	var requests []RecoveryRequest
+	require.NoError(t, db.All(&requests))
+	require.Len(t, requests, 4)
+	var usages []ReprobeRequestUsage
+	require.NoError(t, db.All(&usages))
+	require.Len(t, usages, 4)
+	for _, usage := range usages {
+		require.Equal(t, 100, usage.Used)
+	}
+	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
+	_, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	require.Error(t, err)
+	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=false").Error)
+	require.NoError(t, database.Exec("UPDATE _devlake_pipelines SET created_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 25 HOUR)").Error)
+	ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, "RECOVERY_EXPIRED", reason)
+}
+
+func TestRecoveryMysqlProgressRequiresAtomicExactTaskPublication(t *testing.T) {
+	db, _, lease := recoveryFixture(t)
+	ctx := context.Background()
+	pending, err := PendingFamilyCount(ctx, db, lease)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pending)
+	snapshot := Snapshot{Identity: fixture, State: Complete, ObservedAt: time.Now().UTC(), Run: []byte(`{"id":11,"run_attempt":2}`), Jobs: []Job{}}
+	_, err = SaveOwned(ctx, db, snapshot, lease, func(tx dal.Transaction, s Snapshot) errors.Error {
+		if err := CompleteFamilyProgress(tx, lease, s.Identity); err != nil {
+			return err
+		}
+		return errors.Default.New("interrupted publication")
+	})
+	require.Error(t, err)
+	pending, err = PendingFamilyCount(ctx, db, lease)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pending)
+	current, err := SaveOwned(ctx, db, snapshot, lease, func(tx dal.Transaction, s Snapshot) errors.Error {
+		return CompleteFamilyProgress(tx, lease, s.Identity)
+	})
+	require.NoError(t, err)
+	pending, err = PendingFamilyCount(ctx, db, current)
+	require.NoError(t, err)
+	require.Zero(t, pending)
+	done, err := FamilyWasCompleted(ctx, db, current, fixture.Run)
+	require.NoError(t, err)
+	require.True(t, done)
+	_, err = PendingFamilyCount(ctx, db, lease)
+	require.Error(t, err, "stale generation cannot certify a result")
+	// An old task's retained complete row is not the current task's completion.
+	require.NoError(t, db.UpdateColumn(&Record{}, "complete_task", 19, dal.Where("connection=?", 52)))
+	pending, err = PendingFamilyCount(ctx, db, current)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pending)
+}

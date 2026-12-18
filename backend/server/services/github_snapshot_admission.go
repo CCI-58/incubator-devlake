@@ -44,6 +44,7 @@ type githubSnapshotTask struct {
 	Connection uint64 `json:"connectionId"`
 	Repository int64  `json:"githubId"`
 	Version    int    `json:"cciJobSnapshotVersion"`
+	Recovery   int    `json:"cciJobRecoveryVersion"`
 	Name       string `json:"name"`
 	FullName   string `json:"fullName"`
 	Owner      string `json:"owner"`
@@ -85,6 +86,9 @@ func checkGithubSnapshotPlan(database dal.Dal, plan models.PipelinePlan, receipt
 			value, err := decodeGithubSnapshotTask(task)
 			if err != nil {
 				return nil, err
+			}
+			if value.Recovery != 0 && (value.Recovery != 1 || value.Version != 1 || !receipt || GithubRecoveryCapability() != 1) {
+				return nil, errors.BadInput.New("invalid GitHub recovery protocol")
 			}
 			if value.Version != 0 {
 				if value.Version != 1 || task.Plugin != "github_graphql" || !enabled {
@@ -227,6 +231,20 @@ func GithubFamilyCapability() int {
 	}
 	if !db.HasColumn("_tool_github_reprobe_budgets", "cursor_repository") || !db.HasColumn("_tool_github_reprobe_targets", "last_listed") || !db.HasColumn("_tool_github_reprobe_targets", "missing_persistent") {
 		return 0
+	}
+	return 1
+}
+
+// Recovery negotiation is independent of version-1 family evidence. Old CCI
+// clients can continue to request their existing strict collection path.
+func GithubRecoveryCapability() int {
+	if GithubFamilyCapability() != 1 || !config.GetConfig().GetBool("CCI_GITHUB_RECOVERY_ENABLED") {
+		return 0
+	}
+	for _, table := range []string{"_tool_github_recovery_requests", "_tool_github_family_progress", "_tool_github_family_diagnostics"} {
+		if !db.HasTable(table) {
+			return 0
+		}
 	}
 	return 1
 }
