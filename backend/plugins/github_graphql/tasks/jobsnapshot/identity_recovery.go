@@ -50,12 +50,13 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	}
 	var reason string
 	started := false
+	var recoveryCursor RecoveryProbeCursor
 	fetch, err := NewBudgetedFetch(endpoint, client, timeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		if len(recovery) == 1 && recovery[0] {
-			return ReserveRecoveryProbe(ctx, db, lease, id, limit, &started, &reason)
+			return ReserveRecoveryProbe(ctx, db, lease, id, limit, &recoveryCursor, &reason)
 		}
 		return reserveProbeReason(db, lease.Connection, lease.Request, limit, &id, &started, &reason)
 	})

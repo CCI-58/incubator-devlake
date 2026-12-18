@@ -42,15 +42,24 @@ type RecoveryRequest struct {
 
 func (RecoveryRequest) TableName() string { return "_tool_github_recovery_requests" }
 
+// RecoveryProbeCursor retains a family's active request across its HTTP calls.
+// It is local to one fetch operation; all usage and limits remain in the DB.
+// A new fetch (including a restart) starts at zero and rejoins the durable queue.
+type RecoveryProbeCursor struct {
+	ordinal int
+	started bool
+}
+
 // ReserveRecoveryProbe preserves 100 requests per durable request and 5% per
 // connection/hour. At most three deterministic child identities can be used;
 // restart, multiple repositories and concurrent callers cannot reset that cap.
 // The caller must stop rather than spin on a deferral and never extend 24 hours.
-func ReserveRecoveryProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, hourlyLimit int, started *bool, reason *string) (bool, errors.Error) {
-	if started == nil || reason == nil || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID || id.Run <= 0 {
+func ReserveRecoveryProbe(ctx context.Context, db dal.Dal, lease Lease, id Identity, hourlyLimit int, cursor *RecoveryProbeCursor, reason *string) (bool, errors.Error) {
+	if cursor == nil || cursor.ordinal < 0 || cursor.ordinal > 3 || reason == nil || id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID || id.Run <= 0 {
 		return false, errors.BadInput.New("invalid recovery target")
 	}
-	for ordinal := 0; ordinal <= 3; ordinal++ {
+	for ordinal := cursor.ordinal; ordinal <= 3; ordinal++ {
+		cursor.ordinal = ordinal
 		request, err := bindRecoveryRequest(ctx, db, lease, ordinal)
 		if err != nil {
 			return false, err
@@ -59,13 +68,13 @@ func ReserveRecoveryProbe(ctx context.Context, db dal.Dal, lease Lease, id Ident
 			*reason = "RECOVERY_EXPIRED"
 			return false, nil
 		}
-		allowed, err := reserveProbeForObservation(db, lease.Connection, request, lease.Request, hourlyLimit, &id, started, reason, true)
+		allowed, err := reserveProbeForObservation(db, lease.Connection, request, lease.Request, hourlyLimit, &id, &cursor.started, reason, true)
 		if err != nil || allowed || *reason != "REQUEST_BUDGET" {
 			return allowed, err
 		}
 		// Crossing the original request cap must give other queued families a
 		// turn, even when one large family has additional REST pages to fetch.
-		*started = false
+		cursor.started = false
 	}
 	*reason = "RECOVERY_EXHAUSTED"
 	return false, nil

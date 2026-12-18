@@ -98,27 +98,27 @@ func recoveryFixture(t *testing.T) (dal.Dal, *gorm.DB, Lease) {
 
 func TestRecoveryMysqlBoundedAcrossRestartWindowsAndCancellation(t *testing.T) {
 	db, database, lease := recoveryFixture(t)
-	started := false
+	cursor := RecoveryProbeCursor{}
 	var reason string
 	for i := 0; i < 250; i++ {
-		ok, err := ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+		ok, err := ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &cursor, &reason)
 		require.NoError(t, err)
 		require.True(t, ok, "request %d: %s", i, reason)
 	}
-	ok, err := ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	ok, err := ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &cursor, &reason)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Equal(t, "CONNECTION_BUDGET", reason)
 	require.NoError(t, database.Exec("UPDATE _tool_github_reprobe_budgets SET started_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 2 HOUR)").Error)
 	// A new DAL and resolver invocation use exactly the same child request IDs.
 	db = dalgorm.NewDalgorm(database)
-	started = false
+	cursor = RecoveryProbeCursor{}
 	for i := 250; i < 400; i++ {
-		ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+		ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &cursor, &reason)
 		require.NoError(t, err)
 		require.True(t, ok, "request %d: %s", i, reason)
 	}
-	ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &cursor, &reason)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Equal(t, "RECOVERY_EXHAUSTED", reason)
@@ -132,14 +132,69 @@ func TestRecoveryMysqlBoundedAcrossRestartWindowsAndCancellation(t *testing.T) {
 		require.Equal(t, 100, usage.Used)
 	}
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
-	_, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	_, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &cursor, &reason)
 	require.Error(t, err)
 	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=false").Error)
 	require.NoError(t, database.Exec("UPDATE _devlake_pipelines SET created_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 25 HOUR)").Error)
-	ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &started, &reason)
+	ok, err = ReserveRecoveryProbe(context.Background(), db, lease, fixture, 5000, &cursor, &reason)
 	require.NoError(t, err)
 	require.False(t, ok)
 	require.Equal(t, "RECOVERY_EXPIRED", reason)
+}
+
+func TestRecoveryMysqlChildRequestKeepsFamilyTurnBetweenHTTPCalls(t *testing.T) {
+	db, _, lease := recoveryFixture(t)
+	ctx := context.Background()
+	cursor := RecoveryProbeCursor{}
+	var reason string
+	for i := 0; i < 99; i++ {
+		ok, err := ReserveRecoveryProbe(ctx, db, lease, fixture, 5000, &cursor, &reason)
+		require.NoError(t, err)
+		require.True(t, ok, reason)
+	}
+	other := fixture
+	other.Run = 12
+	require.NoError(t, db.Create(&RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: other.Run, Listed: true, Selected: true}))
+	require.NoError(t, QueueProbe(ctx, db, lease, other, time.Now().UTC().Add(-time.Minute)))
+	// QueueProbe's argument sets eligibility, not FIFO priority. Make the
+	// competing family explicitly older without depending on wall-clock timing.
+	require.NoError(t, db.UpdateColumns(&ProbeTarget{}, []dal.DalSet{{ColumnName: "priority_at", Value: time.Now().UTC().Add(-time.Minute)}}, probeWhere(other)))
+
+	// Finish the current request without interrupting the family's HTTP sequence.
+	ok, err := ReserveRecoveryProbe(ctx, db, lease, fixture, 5000, &cursor, &reason)
+	require.NoError(t, err)
+	require.True(t, ok, reason)
+	// Crossing the 100-call boundary must still give the older queued family a turn.
+	ok, err = ReserveRecoveryProbe(ctx, db, lease, fixture, 5000, &cursor, &reason)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, "QUEUE_WAIT", reason)
+
+	otherCursor := RecoveryProbeCursor{}
+	ok, err = ReserveRecoveryProbe(ctx, db, lease, other, 5000, &otherCursor, &reason)
+	require.NoError(t, err)
+	require.True(t, ok, reason)
+	// The first child HTTP call moved other behind fixture in the durable queue.
+	// Its next page/verification call must keep its turn, not replay the exhausted
+	// root request and yield again. Otherwise only first calls consume all 300
+	// child reservations while multi-call families never finish.
+	ok, err = ReserveRecoveryProbe(ctx, db, lease, other, 5000, &otherCursor, &reason)
+	require.NoError(t, err)
+	require.True(t, ok, reason)
+	// A new fetch does not inherit that in-memory turn and must rejoin the queue.
+	restarted := RecoveryProbeCursor{}
+	ok, err = ReserveRecoveryProbe(ctx, db, lease, other, 5000, &restarted, &reason)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, "QUEUE_WAIT", reason)
+	var usage ReprobeRequestUsage
+	require.NoError(t, db.First(&usage, dal.Where("connection=? AND request=?", lease.Connection, lease.Request)))
+	require.Equal(t, 100, usage.Used)
+	var child RecoveryRequest
+	require.NoError(t, db.First(&child, dal.Where("connection=? AND root=? AND ordinal=1", lease.Connection, lease.Request)))
+	var childUsage ReprobeRequestUsage
+	require.NoError(t, db.First(&childUsage, dal.Where("connection=? AND request=?", lease.Connection, child.Request)))
+	require.Equal(t, 2, childUsage.Used)
 }
 
 func TestRecoveryMysqlProgressRequiresAtomicExactTaskPublication(t *testing.T) {
@@ -230,9 +285,9 @@ func TestRecoveryMysqlPendingSuiteCannotBlockEligibleLane(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	require.Equal(t, int64(12), candidates[0].RunID)
-	started := false
+	cursor := RecoveryProbeCursor{}
 	reason := ""
-	allowed, err := ReserveRecoveryProbe(context.Background(), db, lease, next, 5000, &started, &reason)
+	allowed, err := ReserveRecoveryProbe(context.Background(), db, lease, next, 5000, &cursor, &reason)
 	require.NoError(t, err)
 	require.True(t, allowed, reason)
 }
@@ -288,8 +343,8 @@ func TestRecoveryMysqlLargeWorksetKeepsAllThreeLanesMoving(t *testing.T) {
 		if lane == 1 {
 			id.Attempt = 0
 		}
-		started, reason := false, ""
-		allowed, err := ReserveRecoveryProbe(context.Background(), db, lease, id, 5000, &started, &reason)
+		cursor, reason := RecoveryProbeCursor{}, ""
+		allowed, err := ReserveRecoveryProbe(context.Background(), db, lease, id, 5000, &cursor, &reason)
 		require.NoError(t, err)
 		require.True(t, allowed, reason)
 		counts[lane]++
