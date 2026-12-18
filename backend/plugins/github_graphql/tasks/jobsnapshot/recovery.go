@@ -63,6 +63,9 @@ func ReserveRecoveryProbe(ctx context.Context, db dal.Dal, lease Lease, id Ident
 		if err != nil || allowed || *reason != "REQUEST_BUDGET" {
 			return allowed, err
 		}
+		// Crossing the original request cap must give other queued families a
+		// turn, even when one large family has additional REST pages to fetch.
+		*started = false
 	}
 	*reason = "RECOVERY_EXHAUSTED"
 	return false, nil

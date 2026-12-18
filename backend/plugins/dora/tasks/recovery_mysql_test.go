@@ -85,7 +85,9 @@ func TestRecoveryMysqlRealDeploymentGenerationKeepsLegacyAndEarlierOutput(t *tes
 			names[meta.Name] = true
 		}
 		task := contextimpl.NewDefaultTaskContext(context.Background(), resources, "dora", names, nil)
-		task.SetSyncPolicy(&models.SyncPolicy{FullSync: true})
+		policy := &models.SyncPolicy{}
+		policy.FullSync = true
+		task.SetSyncPolicy(policy)
 		task.SetData(&DoraTaskData{Options: &DoraOptions{ProjectName: "project1", CCIMetricRecoveryVersion: version}})
 		for _, meta := range metas {
 			sub, err := task.SubTaskContext(meta.Name)

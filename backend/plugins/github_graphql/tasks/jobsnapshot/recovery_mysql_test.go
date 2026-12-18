@@ -19,6 +19,9 @@ package jobsnapshot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/githubfamilies"
@@ -49,7 +52,7 @@ func recoveryFixture(t *testing.T) (dal.Dal, *gorm.DB, Lease) {
 	var databaseName string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
 	require.Equal(t, "lake_sourcecontrol_test", databaseName)
-	tables := []interface{}{&RecoveryRequest{}, &githubfamilies.Dependency{}, &FamilyProgress{}, &ReprobeBudget{}, &ReprobeRequestUsage{}, &ProbeScopeBudget{}, &FamilyDiagnostic{}, &Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	tables := []interface{}{&RecoveryRequest{}, &githubfamilies.Dependency{}, &githubfamilies.Observation{}, &FamilyProgress{}, &ReprobeBudget{}, &ReprobeRequestUsage{}, &ProbeScopeBudget{}, &FamilyDiagnostic{}, &Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, query := range []string{
@@ -213,4 +216,38 @@ func TestRecoveryMysqlDependencyBoundsAreCurrentAndImmutable(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, db.All(&rows, dal.Where("task=?", lease.Task), dal.Orderby("run")))
 	require.Greater(t, rows[0].ClosedMicros, int64(0))
+}
+
+func TestRecoveryMysqlPendingSuiteCannotBlockEligibleLane(t *testing.T) {
+	db, _, lease := recoveryFixture(t)
+	require.NoError(t, SaveFamilyDiagnostic(context.Background(), db, lease, fixture, "SUITE_PENDING", "SUITE_PENDING", 0))
+	next := fixture
+	next.Run = 12
+	require.NoError(t, db.Create(&RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: 12, Listed: true, Selected: true}))
+	require.NoError(t, QueueProbe(context.Background(), db, lease, next, time.Now().UTC().Add(-time.Minute)))
+	require.NoError(t, SaveFamilyDiagnostic(context.Background(), db, lease, next, "PARENT_UPDATED", "QUEUE_WAIT", 0))
+	candidates, err := RecoveryCandidates(context.Background(), db, lease)
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+	require.Equal(t, int64(12), candidates[0].RunID)
+	started := false
+	reason := ""
+	allowed, err := ReserveRecoveryProbe(context.Background(), db, lease, next, 5000, &started, &reason)
+	require.NoError(t, err)
+	require.True(t, allowed, reason)
+}
+
+func TestRecoveryMysqlFrozenResumeKeepsOutcomeAndCancellationFence(t *testing.T) {
+	db, database, lease := recoveryFixture(t)
+	payload := githubfamilies.ObservationPayload{Task: lease.Task, Pipeline: lease.Pipeline, Request: lease.Request, Instance: lease.Instance, Generation: lease.Generation, OptionsHash: lease.OptionsHash, Unconfirmed: 1, Recovery: &githubfamilies.RecoverySummary{Version: 1}}
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&githubfamilies.Observation{Task: lease.Task, Payload: string(raw), Hash: fmt.Sprintf("%x", sha256.Sum256(raw)), RecordedAt: time.Now().UTC()}))
+	count, frozen, e := FrozenRecoveryOutcome(context.Background(), db, lease)
+	require.NoError(t, e)
+	require.True(t, frozen)
+	require.Equal(t, int64(1), count)
+	require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true WHERE pipeline=?", lease.Pipeline).Error)
+	_, _, e = FrozenRecoveryOutcome(context.Background(), db, lease)
+	require.Error(t, e)
 }

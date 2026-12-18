@@ -94,6 +94,9 @@ func recoveryTargetClauses(connection uint64, repo int64, request string, now ti
 	return []dal.Clause{
 		dal.From("_tool_github_reprobe_targets p"), dal.Select("p.*"),
 		dal.Join("JOIN _tool_github_run_work_items w ON w.connection=p.connection AND w.repository_id=p.repository_id AND w.run_id=p.run AND w.selected=true"),
+		dal.Join("JOIN _tool_github_run_worksets ws ON ws.connection=w.connection AND ws.repository_id=w.repository_id AND ws.request=?", request),
+		dal.Join("LEFT JOIN _tool_github_family_diagnostics d ON d.task=ws.task AND d.run=w.run_id"),
+		dal.Where("d.task IS NULL OR d.outcome IN ?", []string{"REQUEST_BUDGET", "CONNECTION_BUDGET", "SCOPE_BUDGET", "QUEUE_WAIT", "BACKOFF"}),
 		dal.Where("p.connection=? AND p.repository_id=? AND p.next_probe<=? AND (p.missing_last_request IS NULL OR p.missing_last_request<>?)", connection, repo, now, request),
 		dal.Where(`NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots s WHERE s.connection=p.connection AND s.repository_id=p.repository_id AND s.run=p.run AND s.state='SOURCE_UNAVAILABLE' AND s.last_request=?)`, request),
 	}
@@ -132,7 +135,7 @@ func RecoveryCandidates(ctx context.Context, db dal.Dal, lease Lease) ([]RunWork
 			return nil, err
 		}
 		switch diagnostic.Outcome {
-		case "REQUEST_BUDGET", "CONNECTION_BUDGET", "SCOPE_BUDGET", "QUEUE_WAIT":
+		case "REQUEST_BUDGET", "CONNECTION_BUDGET", "SCOPE_BUDGET", "QUEUE_WAIT", "BACKOFF":
 			rows = append(rows, row)
 		}
 	}
