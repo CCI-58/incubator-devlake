@@ -137,7 +137,7 @@ func freezeDependencies(tx dal.Transaction, lease Lease, summary *githubfamilies
 // immutable result. Ownership and cancellation are still checked first.
 func FrozenRecoveryOutcome(ctx context.Context, db dal.Dal, lease Lease) (int64, bool, errors.Error) {
 	tx := db.Begin()
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
 		return 0, false, err
 	}
