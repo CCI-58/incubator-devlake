@@ -48,7 +48,7 @@ type metricJournalTask struct {
 
 func (c metricJournalTask) GetName() string { return c.name }
 func (c metricJournalTask) SyncPolicy() *models.SyncPolicy {
-	return &models.SyncPolicy{FullSync: c.full}
+	return &models.SyncPolicy{TriggerSyncPolicy: models.TriggerSyncPolicy{FullSync: c.full}}
 }
 
 type metricJournalSubtask struct {
