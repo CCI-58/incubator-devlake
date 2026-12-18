@@ -18,6 +18,7 @@ limitations under the License.
 package jobsnapshot
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -130,4 +131,27 @@ func freezeDependencies(tx dal.Transaction, lease Lease, summary *githubfamilies
 		}
 	}
 	return nil
+}
+
+// Resume a frozen finalizer without issuing more requests or mutating its
+// immutable result. Ownership and cancellation are still checked first.
+func FrozenRecoveryOutcome(ctx context.Context, db dal.Dal, lease Lease) (int64, bool, errors.Error) {
+	tx := db.Begin()
+	defer tx.Rollback()
+	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
+		return 0, false, err
+	}
+	var row githubfamilies.Observation
+	err := tx.First(&row, dal.Where("task=?", lease.Task))
+	if tx.IsErrorNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	var p githubfamilies.ObservationPayload
+	if json.Unmarshal([]byte(row.Payload), &p) != nil || p.Recovery == nil || p.Recovery.Version != 1 || p.Task != lease.Task || p.Pipeline != lease.Pipeline || p.Request != lease.Request || p.Instance != lease.Instance || p.Generation != lease.Generation || p.OptionsHash != lease.OptionsHash || p.Unconfirmed < 0 || row.Hash != fmt.Sprintf("%x", sha256.Sum256([]byte(row.Payload))) {
+		return 0, false, errors.Default.New("frozen recovery identity changed")
+	}
+	return p.Unconfirmed, true, nil
 }

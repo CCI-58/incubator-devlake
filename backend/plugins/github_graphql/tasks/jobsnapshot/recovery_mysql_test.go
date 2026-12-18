@@ -21,6 +21,7 @@ import (
 	"context"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	core "github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/models/common"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
@@ -48,7 +49,7 @@ func recoveryFixture(t *testing.T) (dal.Dal, *gorm.DB, Lease) {
 	var databaseName string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&databaseName).Error)
 	require.Equal(t, "lake_sourcecontrol_test", databaseName)
-	tables := []interface{}{&RecoveryRequest{}, &FamilyProgress{}, &ReprobeBudget{}, &ReprobeRequestUsage{}, &ProbeScopeBudget{}, &FamilyDiagnostic{}, &Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
+	tables := []interface{}{&RecoveryRequest{}, &githubfamilies.Dependency{}, &FamilyProgress{}, &ReprobeBudget{}, &ReprobeRequestUsage{}, &ProbeScopeBudget{}, &FamilyDiagnostic{}, &Record{}, &ProbeTarget{}, &ScopeFence{}, &RESTCandidate{}, &RunWorkset{}, &RunWorkItem{}, &githubModels.GithubRun{}, &publicationFixture{}, &core.Task{}, &core.Pipeline{}, &githubModels.GithubConnection{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, query := range []string{
@@ -172,4 +173,44 @@ func TestRecoveryMysqlProgressRequiresAtomicExactTaskPublication(t *testing.T) {
 	pending, err = PendingFamilyCount(ctx, db, current)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, pending)
+}
+
+func TestRecoveryMysqlDependencyBoundsAreCurrentAndImmutable(t *testing.T) {
+	db, database, lease := recoveryFixture(t)
+	body := []byte(`{"id":11,"repository":{"id":100},"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T12:00:00Z","status":"completed"}`)
+	require.NoError(t, database.Model(&RunWorkItem{}).Where("run_id=11").Update("run_body", body).Error)
+	// Identical old candidate metadata is deliberately NOT a current observation.
+	require.NoError(t, db.Create(&RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: 12, Selected: true, Listed: false, RunBody: body}))
+	freeze := func() (*githubfamilies.RecoverySummary, errors.Error) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		summary := &githubfamilies.RecoverySummary{}
+		if err := freezeDependencies(tx, lease, summary); err != nil {
+			return nil, err
+		}
+		return summary, tx.Commit()
+	}
+	summary, err := freeze()
+	require.NoError(t, err)
+	require.Equal(t, int64(2), summary.DependencyCount)
+	require.Len(t, summary.DependencyHash, 64)
+	var rows []githubfamilies.Dependency
+	require.NoError(t, db.All(&rows, dal.Where("task=?", lease.Task), dal.Orderby("run")))
+	require.Equal(t, time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC).UnixMicro(), rows[0].ClosedMicros)
+	require.Zero(t, rows[1].ClosedMicros)
+	require.Zero(t, rows[1].CreatedMicros)
+	require.False(t, rows[0].Complete)
+	again, err := freeze()
+	require.NoError(t, err)
+	require.Equal(t, summary, again)
+	require.NoError(t, database.Model(&RunWorkItem{}).Where("run_id=12").Update("listed", true).Error)
+	// Invalid identity in the old body still cannot manufacture current bounds.
+	again, err = freeze()
+	require.NoError(t, err)
+	require.Equal(t, summary, again)
+	require.NoError(t, database.Model(&RunWorkItem{}).Where("run_id=11").Update("listed", false).Error)
+	_, err = freeze()
+	require.Error(t, err)
+	require.NoError(t, db.All(&rows, dal.Where("task=?", lease.Task), dal.Orderby("run")))
+	require.Greater(t, rows[0].ClosedMicros, int64(0))
 }

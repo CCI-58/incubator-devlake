@@ -107,8 +107,7 @@ func ConnectIncidentToDeployment(taskCtx plugin.SubTaskContext) errors.Error {
 				DomainEntity: domainlayer.DomainEntity{
 					Id: incident.Id,
 				},
-				ProjectName:      data.Options.ProjectName,
-				RecoveryPipeline: generation,
+				ProjectName: data.Options.ProjectName,
 			}
 			logger.Debug("get incident: %+v", incident.Id)
 

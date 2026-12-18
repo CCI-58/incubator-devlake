@@ -70,14 +70,15 @@ func CollectionInstanceID() (string, errors.Error) {
 }
 
 type CollectionReceipt struct {
-	Instance  string `json:"instance"`
-	Protocol  int    `json:"protocol"`
-	Request   string `json:"request"`
-	Blueprint uint64 `json:"blueprintId"`
-	Pipeline  uint64 `json:"pipelineId"`
-	State     string `json:"state"`
-	Ended     bool   `json:"ended"`
-	Succeeded bool   `json:"succeeded"`
+	Recovery  *GithubRecoveryStatus `json:"recovery,omitempty"`
+	Instance  string                `json:"instance"`
+	Protocol  int                   `json:"protocol"`
+	Request   string                `json:"request"`
+	Blueprint uint64                `json:"blueprintId"`
+	Pipeline  uint64                `json:"pipelineId"`
+	State     string                `json:"state"`
+	Ended     bool                  `json:"ended"`
+	Succeeded bool                  `json:"succeeded"`
 }
 
 // resolve=true never starts work: a missing request becomes permanently RETIRED.
@@ -153,6 +154,7 @@ func observeCollectionReceipt(row collectionReceiptRow) (CollectionReceipt, erro
 	if err != nil || pipeline.BlueprintId != row.Blueprint || !pipeline.FullSync {
 		return CollectionReceipt{}, errors.HttpStatus(503).New("collection receipt mismatch")
 	}
+	result.Recovery = githubRecoveryStatus(row, pipeline)
 	if receiptPipelineWriters[row.Pipeline] {
 		return result, nil
 	}

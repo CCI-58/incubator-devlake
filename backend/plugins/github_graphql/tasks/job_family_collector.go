@@ -141,6 +141,17 @@ func (c *runFamilyCollector) CollectJobs(ctx plugin.SubTaskContext) errors.Error
 	if err := c.CollectRuns(ctx); err != nil {
 		return err
 	}
+	if c.publication.Recovery {
+		count, frozen, err := jobsnapshot.FrozenRecoveryOutcome(ctx.GetContext(), c.publication.DB, c.publication.Lease)
+		if err != nil {
+			return err
+		}
+		if frozen {
+			c.incomplete = count
+			c.jobsDone = true
+			return nil
+		}
+	}
 	// Confirm REST core quota using the same credential; never substitute the
 	// GraphQL point allowance or a guessed fallback allowance.
 	status, body, err := c.normal(ctx.GetContext(), "rate_limit", nil)
