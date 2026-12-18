@@ -262,7 +262,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent, recovery b
 	graph, graphErr := helper.CreateAsyncGraphqlClient(familyTestContext{}, graphql.NewClient(endpoint+"/graphql", httpClient), logruslog.Global, nil)
 	require.Nil(t, graphErr)
 	defer graph.Release()
-	publication := &FamilyPublication{Recovery: recovery, DB: db, Lease: lease, Data: &githubTasks.GithubTaskData{Options: &githubTasks.GithubOptions{ConnectionId: 1, GithubId: 100}, RegexEnricher: helper.NewRegexEnricher(), GraphqlClient: graph}, Origin: common.RawDataOrigin{RawDataTable: "_raw_github_snapshot_candidates", RawDataParams: "connection1/repo100"}, RESTEndpoint: endpoint, RESTClient: httpClient, RESTTimeout: time.Second, RESTLimit: 5000}
+	publication := &FamilyPublication{DB: db, Lease: lease, Data: &githubTasks.GithubTaskData{Options: &githubTasks.GithubOptions{ConnectionId: 1, GithubId: 100}, RegexEnricher: helper.NewRegexEnricher(), GraphqlClient: graph}, Origin: common.RawDataOrigin{RawDataTable: "_raw_github_snapshot_candidates", RawDataParams: "connection1/repo100"}, RESTEndpoint: endpoint, RESTClient: httpClient, RESTTimeout: time.Second, RESTLimit: 5000}
 	outcome, err := publication.PublishBatch(context.Background(), []FamilyInput{input}, 20, familyTime)
 	require.NoError(t, err)
 	require.Equal(t, 1, outcome.Complete)
@@ -351,6 +351,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent, recovery b
 	require.Nil(t, db.Delete(&jobsnapshot.Record{}, dal.Where("connection=?", 1)))
 	normal, normalErr := jobsnapshot.NewBudgetedFetch(endpoint, httpClient, time.Second, func(context.Context) (bool, error) { return true, nil })
 	require.NoError(t, normalErr)
+	publication.Recovery = recovery
 	makeDriver := func() *runFamilyCollector {
 		return &runFamilyCollector{publication: *publication, normal: normal, principal: lease.Principal}
 	}

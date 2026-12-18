@@ -251,3 +251,55 @@ func TestRecoveryMysqlFrozenResumeKeepsOutcomeAndCancellationFence(t *testing.T)
 	_, _, e = FrozenRecoveryOutcome(context.Background(), db, lease)
 	require.Error(t, e)
 }
+
+func TestRecoveryMysqlLargeWorksetKeepsAllThreeLanesMoving(t *testing.T) {
+	db, database, lease := recoveryFixture(t)
+	require.NoError(t, database.Where("1=1").Delete(&RunWorkItem{}).Error)
+	require.NoError(t, database.Where("1=1").Delete(&ProbeTarget{}).Error)
+	now := time.Now().UTC().Add(-time.Minute)
+	items := make([]RunWorkItem, 0, 19890)
+	targets := make([]ProbeTarget, 0, 19890)
+	diagnostics := make([]FamilyDiagnostic, 0, 19890)
+	for i := 0; i < 19890; i++ {
+		run := int64(i + 100)
+		listed := i < 18846
+		attempt := fixture.Attempt
+		if i >= 18846 && i < 19368 {
+			attempt = 0
+		}
+		items = append(items, RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: run, Selected: true, Listed: listed})
+		targets = append(targets, ProbeTarget{Connection: lease.Connection, RepositoryID: lease.RepositoryID, Run: run, Attempt: attempt, Repository: fixture.Repository, PriorityAt: now, NextProbe: now})
+		diagnostics = append(diagnostics, FamilyDiagnostic{Task: lease.Task, Run: run, Outcome: "QUEUE_WAIT", ObservedAt: now})
+	}
+	require.NoError(t, database.CreateInBatches(items, 200).Error)
+	require.NoError(t, database.CreateInBatches(targets, 200).Error)
+	require.NoError(t, database.CreateInBatches(diagnostics, 200).Error)
+	pending, err := PendingFamilyCount(context.Background(), db, lease)
+	require.NoError(t, err)
+	require.EqualValues(t, 19890, pending)
+	counts := [3]int{}
+	for i := 0; i < 40; i++ {
+		rows, err := RecoveryCandidates(context.Background(), db, lease)
+		require.NoError(t, err)
+		require.Len(t, rows, 3, "historical backlog must not hide any lane")
+		lane := []int{0, 0, 1, 2}[i%4]
+		id := fixture
+		id.Run = rows[lane].RunID
+		if lane == 1 {
+			id.Attempt = 0
+		}
+		started, reason := false, ""
+		allowed, err := ReserveRecoveryProbe(context.Background(), db, lease, id, 5000, &started, &reason)
+		require.NoError(t, err)
+		require.True(t, allowed, reason)
+		counts[lane]++
+		require.NoError(t, database.Where("run=?", id.Run).Delete(&ProbeTarget{}).Error)
+	}
+	require.Equal(t, [3]int{20, 10, 10}, counts)
+	var budget ReprobeBudget
+	require.NoError(t, db.First(&budget))
+	require.Equal(t, 40, budget.Used, "workset size must not create extra HTTP reservations")
+	pending, err = PendingFamilyCount(context.Background(), db, lease)
+	require.NoError(t, err)
+	require.EqualValues(t, 19890, pending, "scheduling is not publication")
+}
