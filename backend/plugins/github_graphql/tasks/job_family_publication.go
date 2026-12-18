@@ -104,12 +104,13 @@ func (p *FamilyPublication) PublishMissing(ctx context.Context, id jobsnapshot.I
 
 func (p *FamilyPublication) fallbackFetch(id jobsnapshot.Identity, reason *string) (jobsnapshot.Fetch, error) {
 	started := false
+	var recoveryCursor jobsnapshot.RecoveryProbeCursor
 	return jobsnapshot.NewBudgetedFetch(p.RESTEndpoint, p.RESTClient, p.RESTTimeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		if p.Recovery {
-			return jobsnapshot.ReserveRecoveryProbe(ctx, p.DB, p.Lease, id, p.RESTLimit, &started, reason)
+			return jobsnapshot.ReserveRecoveryProbe(ctx, p.DB, p.Lease, id, p.RESTLimit, &recoveryCursor, reason)
 		}
 		return jobsnapshot.ReserveTargetProbeReason(p.DB, p.Lease, id, p.RESTLimit, &started, reason)
 	})
