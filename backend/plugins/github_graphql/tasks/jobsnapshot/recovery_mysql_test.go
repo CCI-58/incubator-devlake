@@ -156,6 +156,9 @@ func TestRecoveryMysqlChildRequestKeepsFamilyTurnBetweenHTTPCalls(t *testing.T) 
 	other.Run = 12
 	require.NoError(t, db.Create(&RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: other.Run, Listed: true, Selected: true}))
 	require.NoError(t, QueueProbe(ctx, db, lease, other, time.Now().UTC().Add(-time.Minute)))
+	// QueueProbe's argument sets eligibility, not FIFO priority. Make the
+	// competing family explicitly older without depending on wall-clock timing.
+	require.NoError(t, db.UpdateColumns(&ProbeTarget{}, []dal.DalSet{{ColumnName: "priority_at", Value: time.Now().UTC().Add(-time.Minute)}}, probeWhere(other)))
 
 	// Finish the current request without interrupting the family's HTTP sequence.
 	ok, err := ReserveRecoveryProbe(ctx, db, lease, fixture, 5000, &cursor, &reason)
