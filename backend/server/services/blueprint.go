@@ -366,6 +366,12 @@ func createPipelineByBlueprintWithReceipt(blueprint *models.Blueprint, syncPolic
 					if task.Plugin == "github_graphql" && task.Options[githubSnapshotOption] != nil {
 						task.Options["cciJobRecoveryVersion"] = 1
 					}
+					if task.Plugin == "dora" || task.Plugin == "refdiff" {
+						if task.Options == nil {
+							task.Options = map[string]interface{}{}
+						}
+						task.Options["cciMetricRecoveryVersion"] = 1
+					}
 				}
 			}
 		}

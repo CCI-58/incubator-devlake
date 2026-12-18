@@ -19,6 +19,7 @@ package impl
 
 import (
 	"encoding/json"
+	"github.com/apache/incubator-devlake/core/metricrecovery"
 
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
@@ -68,7 +69,7 @@ func (p Dora) RequiredDataEntities() (data []map[string]interface{}, err errors.
 }
 
 func (p Dora) GetTablesInfo() []dal.Tabler {
-	return []dal.Tabler{}
+	return metricrecovery.Tables()
 }
 
 func (p Dora) Name() string {

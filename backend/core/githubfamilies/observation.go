@@ -64,6 +64,9 @@ type ObservationPayload struct {
 // RecoverySummary is fixed with the task outcome, not reconstructed from the
 // mutable current queue. Request counts are reservations (never refunded).
 type RecoverySummary struct {
+	DependencyVersion  int              `json:"dependencyVersion"`
+	DependencyCount    int64            `json:"dependencyCount"`
+	DependencyHash     string           `json:"dependencyHash"`
 	Version            int              `json:"version"`
 	ReservedRequests   int64            `json:"reservedRequests"`
 	AdditionalRequests int              `json:"additionalRequests"`

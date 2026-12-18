@@ -79,7 +79,8 @@ func FamilyWasCompleted(ctx context.Context, db dal.Dal, lease Lease, run int64)
 	}
 	count, err := tx.Count(dal.From("_tool_github_family_progress p"),
 		dal.Join("JOIN _tool_github_job_snapshots s ON s.connection=p.connection AND s.repository_id=p.repository_id AND s.run=p.run AND s.attempt=p.attempt"),
-		dal.Where("p.task=? AND p.connection=? AND p.repository_id=? AND p.run=? AND s.state='COMPLETE' AND s.complete_task=p.task AND s.complete_pipeline=? AND s.generation=p.generation", lease.Task, lease.Connection, lease.RepositoryID, run, lease.Pipeline))
+		dal.Where("p.task=? AND p.connection=? AND p.repository_id=? AND p.run=? AND s.state='COMPLETE' AND s.complete_task=p.task AND s.complete_pipeline=? AND s.generation=p.generation", lease.Task, lease.Connection, lease.RepositoryID, run, lease.Pipeline),
+		dal.Where("NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots n WHERE n.connection=s.connection AND n.repository_id=s.repository_id AND n.run=s.run AND n.attempt>s.attempt)"))
 	return count == 1, err
 }
 

@@ -18,6 +18,7 @@ limitations under the License.
 package tasks
 
 import (
+	"github.com/apache/incubator-devlake/core/metricrecovery"
 	"reflect"
 	"time"
 
@@ -48,9 +49,18 @@ type simpleCicdDeploymentCommit struct {
 func ConnectIncidentToDeployment(taskCtx plugin.SubTaskContext) errors.Error {
 	db := taskCtx.GetDal()
 	data := taskCtx.GetData().(*DoraTaskData)
+	generation, recoveryErr := metricrecovery.Pipeline(taskCtx, data.Options.CCIMetricRecoveryVersion)
+	if recoveryErr != nil {
+		return recoveryErr
+	}
 	logger := taskCtx.GetLogger()
 	// Clear previous results from the project
-	err := db.Exec("DELETE FROM project_incident_deployment_relationships WHERE project_name = ?", data.Options.ProjectName)
+	var err errors.Error
+	if generation == 0 {
+		err = db.Exec("DELETE FROM project_incident_deployment_relationships WHERE project_name = ?", data.Options.ProjectName)
+	} else {
+		err = db.Exec("DELETE FROM _cci_recovery_project_incident_deployment_relationships WHERE recovery_pipeline=? AND project_name=?", generation, data.Options.ProjectName)
+	}
 	if err != nil {
 		return errors.Default.Wrap(err, "error deleting previous project_incident_deployment_relationships")
 	}
@@ -84,7 +94,8 @@ func ConnectIncidentToDeployment(taskCtx plugin.SubTaskContext) errors.Error {
 		RawDataSubTaskArgs: api.RawDataSubTaskArgs{
 			Ctx: taskCtx,
 			Params: DoraApiParams{
-				ProjectName: data.Options.ProjectName,
+				ProjectName:      data.Options.ProjectName,
+				RecoveryPipeline: generation,
 			},
 			Table: "incidents",
 		},
@@ -96,13 +107,14 @@ func ConnectIncidentToDeployment(taskCtx plugin.SubTaskContext) errors.Error {
 				DomainEntity: domainlayer.DomainEntity{
 					Id: incident.Id,
 				},
-				ProjectName: data.Options.ProjectName,
+				ProjectName:      data.Options.ProjectName,
+				RecoveryPipeline: generation,
 			}
 			logger.Debug("get incident: %+v", incident.Id)
-			cicdDeploymentCommit := &devops.CicdDeploymentCommit{}
+
 			cicdDeploymentCommitClauses := []dal.Clause{
 				dal.Select("cicd_deployment_commits.cicd_deployment_id as id, cicd_deployment_commits.finished_date as finished_date"),
-				dal.From(cicdDeploymentCommit),
+				dal.From(metricrecovery.Table("cicd_deployment_commits", generation) + " cicd_deployment_commits"),
 				dal.Join("left join project_mapping pm on cicd_deployment_commits.cicd_scope_id = pm.row_id"),
 				dal.Where(
 					`cicd_deployment_commits.finished_date < ?
@@ -129,7 +141,7 @@ func ConnectIncidentToDeployment(taskCtx plugin.SubTaskContext) errors.Error {
 			}
 			if scdc.Id != "" {
 				projectIssueMetric.DeploymentId = scdc.Id
-				return []interface{}{projectIssueMetric}, nil
+				return []interface{}{metricrecovery.Output(projectIssueMetric, generation)}, nil
 			}
 			logger.Debug("scdc.id is empty, incident will be ignored: %+v", incident.Id)
 			return nil, nil

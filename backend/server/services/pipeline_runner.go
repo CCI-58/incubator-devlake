@@ -39,7 +39,11 @@ func (p *pipelineRunner) runPipelineStandalone() errors.Error {
 		basicRes.ReplaceLogger(p.logger),
 		p.pipeline.ID,
 		func(taskIds []uint64) errors.Error {
-			return RunTasksStandalone(p.logger, taskIds)
+			err := RunTasksStandalone(p.logger, taskIds)
+			if err != nil && !errors.Is(err, context.Canceled) && canContinueGithubRecovery(p.pipeline.ID, taskIds) {
+				return nil
+			}
+			return err
 		},
 	)
 }

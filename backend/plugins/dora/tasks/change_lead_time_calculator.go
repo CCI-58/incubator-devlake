@@ -18,6 +18,7 @@ limitations under the License.
 package tasks
 
 import (
+	"github.com/apache/incubator-devlake/core/metricrecovery"
 	"math"
 	"reflect"
 	"time"
@@ -46,8 +47,17 @@ func CalculateChangeLeadTime(taskCtx plugin.SubTaskContext) errors.Error {
 	db := taskCtx.GetDal()
 	logger := taskCtx.GetLogger()
 	data := taskCtx.GetData().(*DoraTaskData)
+	generation, recoveryErr := metricrecovery.Pipeline(taskCtx, data.Options.CCIMetricRecoveryVersion)
+	if recoveryErr != nil {
+		return recoveryErr
+	}
 	// Clear previous results from the project
-	err := db.Exec("DELETE FROM project_pr_metrics WHERE project_name = ? ", data.Options.ProjectName)
+	var err errors.Error
+	if generation == 0 {
+		err = db.Exec("DELETE FROM project_pr_metrics WHERE project_name = ?", data.Options.ProjectName)
+	} else {
+		err = db.Exec("DELETE FROM _cci_recovery_project_pr_metrics WHERE recovery_pipeline=? AND project_name=?", generation, data.Options.ProjectName)
+	}
 	if err != nil {
 		return errors.Default.Wrap(err, "error deleting previous project_pr_metrics")
 	}
@@ -70,7 +80,8 @@ func CalculateChangeLeadTime(taskCtx plugin.SubTaskContext) errors.Error {
 			Ctx: taskCtx,
 			// table and params are essential for deleting data from the target table
 			Params: DoraApiParams{
-				ProjectName: data.Options.ProjectName,
+				ProjectName:      data.Options.ProjectName,
+				RecoveryPipeline: generation,
 			},
 			Table: "pull_requests",
 		},
@@ -114,7 +125,7 @@ func CalculateChangeLeadTime(taskCtx plugin.SubTaskContext) errors.Error {
 			projectPrMetric.PrMergedDate = pr.MergedDate
 
 			// Get the deployment for the PR
-			deployment, err := getDeploymentCommit(pr.MergeCommitSha, data.Options.ProjectName, db)
+			deployment, err := getDeploymentCommit(pr.MergeCommitSha, data.Options.ProjectName, db, generation)
 			if err != nil {
 				return nil, err
 			}
@@ -142,7 +153,7 @@ func CalculateChangeLeadTime(taskCtx plugin.SubTaskContext) errors.Error {
 			projectPrMetric.PrCycleTime = &cycleTime
 
 			// Return the projectPrMetric
-			return []interface{}{projectPrMetric}, nil
+			return []interface{}{metricrecovery.Output(projectPrMetric, generation)}, nil
 		},
 	})
 	if err != nil {
@@ -208,14 +219,18 @@ func getFirstReview(prId string, prCreator string, db dal.Dal) (*code.PullReques
 
 // getDeploymentCommit takes a merge commit SHA, a repository ID, a list of deployment pairs, and a database connection as input.
 // It returns the deployment pair related to the merge commit, or nil if not found.
-func getDeploymentCommit(mergeSha string, projectName string, db dal.Dal) (*devops.CicdDeploymentCommit, errors.Error) {
+func getDeploymentCommit(mergeSha string, projectName string, db dal.Dal, generations ...uint64) (*devops.CicdDeploymentCommit, errors.Error) {
+	var generation uint64
+	if len(generations) > 0 {
+		generation = generations[0]
+	}
 	deploymentCommits := make([]*devops.CicdDeploymentCommit, 0, 1)
 	// do not use `.First` method since gorm would append ORDER BY ID to the query which leads to a error
 	err := db.All(
 		&deploymentCommits,
 		dal.Select("dc.*"),
-		dal.From("cicd_deployment_commits dc"),
-		dal.Join("LEFT JOIN cicd_deployment_commits p ON (dc.prev_success_deployment_commit_id = p.id)"),
+		dal.From(metricrecovery.Table("cicd_deployment_commits", generation)+" dc"),
+		dal.Join("LEFT JOIN "+metricrecovery.Table("cicd_deployment_commits", generation)+" p ON (dc.prev_success_deployment_commit_id = p.id)"),
 		dal.Join("LEFT JOIN project_mapping pm ON (pm.table = 'cicd_scopes' AND pm.row_id = dc.cicd_scope_id)"),
 		dal.Join("INNER JOIN commits_diffs cd ON (cd.new_commit_sha = dc.commit_sha AND cd.old_commit_sha = COALESCE (p.commit_sha, ''))"),
 		dal.Where("dc.prev_success_deployment_commit_id <> ''"),

@@ -241,7 +241,7 @@ func GithubRecoveryCapability() int {
 	if GithubFamilyCapability() != 1 || !config.GetConfig().GetBool("CCI_GITHUB_RECOVERY_ENABLED") {
 		return 0
 	}
-	for _, table := range []string{"_tool_github_recovery_requests", "_tool_github_family_progress", "_tool_github_family_diagnostics"} {
+	for _, table := range []string{"_tool_github_recovery_requests", "_tool_github_family_progress", "_tool_github_family_diagnostics", "_tool_github_recovery_dependencies", "_cci_recovery_cicd_deployments", "_cci_recovery_cicd_deployment_commits", "_cci_recovery_project_pr_metrics", "_cci_recovery_project_incident_deployment_relationships"} {
 		if !db.HasTable(table) {
 			return 0
 		}

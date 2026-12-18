@@ -27,5 +27,6 @@ func All() []plugin.MigrationScript {
 		new(addDoraBenchmark),
 		new(fixDoraBenchmarkMetric),
 		new(adddoraBenchmark2023),
+		new(addRecoveryOutputs),
 	}
 }

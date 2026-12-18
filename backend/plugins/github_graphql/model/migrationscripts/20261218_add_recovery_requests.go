@@ -33,7 +33,7 @@ func (*addRecoveryRequests) Name() string {
 	return "bound GitHub recovery requests to their collection"
 }
 func (*addRecoveryRequests) Up(res context.BasicRes) errors.Error {
-	for _, table := range []interface{}{&recoveryRequest20261218{}, &familyProgress20261218{}} {
+	for _, table := range []interface{}{&recoveryRequest20261218{}, &familyProgress20261218{}, &recoveryDependency20261218{}} {
 		if err := res.GetDal().AutoMigrate(table); err != nil {
 			return err
 		}
@@ -63,3 +63,14 @@ type familyProgress20261218 struct {
 }
 
 func (familyProgress20261218) TableName() string { return "_tool_github_family_progress" }
+
+type recoveryDependency20261218 struct {
+	Task          uint64 `gorm:"primaryKey;autoIncrement:false"`
+	Run           int64  `gorm:"primaryKey;autoIncrement:false"`
+	Complete      bool
+	Generation    uint64
+	CreatedMicros int64
+	ClosedMicros  int64
+}
+
+func (recoveryDependency20261218) TableName() string { return "_tool_github_recovery_dependencies" }

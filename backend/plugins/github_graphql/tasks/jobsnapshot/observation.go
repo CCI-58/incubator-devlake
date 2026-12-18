@@ -92,6 +92,9 @@ func freezeTaskObservation(ctx context.Context, db dal.Dal, lease Lease, executi
 		if err != nil {
 			return err
 		}
+		if err := freezeDependencies(tx, lease, summary); err != nil {
+			return err
+		}
 		payload.Recovery = summary
 	}
 	raw, marshalErr := json.Marshal(payload)
