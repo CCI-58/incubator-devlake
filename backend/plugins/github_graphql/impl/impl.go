@@ -20,6 +20,7 @@ package impl
 import (
 	"context"
 	"fmt"
+	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -82,6 +83,9 @@ func (p GithubGraphql) GetTablesInfo() []dal.Tabler {
 		&jobsnapshot.Record{},
 		&jobsnapshot.TaskObservation{},
 		&jobsnapshot.FamilyDiagnostic{},
+		&jobsnapshot.RecoveryRequest{},
+		&jobsnapshot.FamilyProgress{},
+		&githubfamilies.Dependency{},
 		&jobsnapshot.RunWorkset{},
 		&jobsnapshot.RunWorkItem{},
 		&jobsnapshot.ScopeFence{},

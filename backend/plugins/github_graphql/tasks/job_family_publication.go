@@ -45,6 +45,7 @@ type FamilyPublication struct {
 	RESTClient   *http.Client
 	RESTTimeout  time.Duration
 	RESTLimit    int
+	Recovery     bool
 }
 
 type FamilyBatchOutcome struct {
@@ -106,6 +107,9 @@ func (p *FamilyPublication) fallbackFetch(id jobsnapshot.Identity, reason *strin
 	return jobsnapshot.NewBudgetedFetch(p.RESTEndpoint, p.RESTClient, p.RESTTimeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		if p.Recovery {
+			return jobsnapshot.ReserveRecoveryProbe(ctx, p.DB, p.Lease, id, p.RESTLimit, &started, reason)
 		}
 		return jobsnapshot.ReserveTargetProbeReason(p.DB, p.Lease, id, p.RESTLimit, &started, reason)
 	})
@@ -209,6 +213,11 @@ func (p *FamilyPublication) publish(ctx context.Context, snapshot jobsnapshot.Sn
 			return err
 		}
 		if value.State == jobsnapshot.Complete {
+			if p.Recovery {
+				if err := jobsnapshot.CompleteFamilyProgress(tx, p.Lease, value.Identity); err != nil {
+					return err
+				}
+			}
 			return jobsnapshot.CompleteFamilyDiagnostic(tx, p.Lease, value.Identity)
 		}
 		return nil

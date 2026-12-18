@@ -41,7 +41,7 @@ func registerCollectionReceipts(router *gin.Engine, control *sourcecontrol.Contr
 			ctx.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		ctx.JSON(http.StatusOK, gin.H{"protocol": 1, "receipts": 1, "failureTermination": 1, "instance": instance, "githubRunFamilies": services.GithubFamilyCapability()})
+		ctx.JSON(http.StatusOK, gin.H{"protocol": 1, "receipts": 1, "failureTermination": 1, "instance": instance, "githubRunFamilies": services.GithubFamilyCapability(), "githubRecovery": services.GithubRecoveryCapability()})
 	})
 	router.POST("/cci/collection-requests/:request/:action", func(ctx *gin.Context) {
 		if control == nil || !control.Authorized(ctx.GetHeader(controlKeyHeader)) {

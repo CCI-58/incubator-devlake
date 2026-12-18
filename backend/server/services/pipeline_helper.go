@@ -48,6 +48,9 @@ func createDbPipelineWithoutFence(newPipeline *models.NewPipeline) (pipeline *mo
 func createDbPipelineWithReceipt(newPipeline *models.NewPipeline, receipt func(dal.Dal, uint64) errors.Error) (pipeline *models.Pipeline, err errors.Error) {
 	createDbPipelineLock.Lock()
 	defer createDbPipelineLock.Unlock()
+	if err := validateMetricRecoveryPlan(newPipeline.Plan, receipt != nil, GithubRecoveryCapability() == 1); err != nil {
+		return nil, err
+	}
 	reservations, admissionErr := checkGithubSnapshotPlan(db, newPipeline.Plan, receipt != nil, githubSnapshotEnabled())
 	if admissionErr != nil {
 		return nil, admissionErr

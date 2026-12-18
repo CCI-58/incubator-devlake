@@ -74,6 +74,13 @@ func (familySubContext) GetName() string                 { return "Collect Workf
 func (familySubContext) GetContext() context.Context     { return context.Background() }
 func (familySubContext) TaskContext() plugin.TaskContext { return familyTestContext{} }
 
+type recoveryDeadlineContext struct {
+	familySubContext
+	ctx context.Context
+}
+
+func (c recoveryDeadlineContext) GetContext() context.Context { return c.ctx }
+
 type familyPluginFixture struct{}
 
 func (familyPluginFixture) Name() string        { return "github" }
@@ -85,12 +92,18 @@ func (familyPluginFixture) RootPkgPath() string {
 func TestBatchJobsPublicationMysqlRecoversThenRetainsOnMissingAndBudget(t *testing.T) {
 	for _, newerParent := range []bool{false, true} {
 		t.Run(fmt.Sprintf("newer-parent=%v", newerParent), func(t *testing.T) {
-			testBatchJobsPublicationMysqlRecovery(t, newerParent)
+			testBatchJobsPublicationMysqlRecovery(t, newerParent, false)
 		})
 	}
 }
 
-func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
+func TestBatchJobsRecoveryModeMysqlPublicationAndFrozenRestart(t *testing.T) {
+	for _, newerParent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newer-parent=%v", newerParent), func(t *testing.T) { testBatchJobsPublicationMysqlRecovery(t, newerParent, true) })
+	}
+}
+
+func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent, recovery bool) {
 	dsn := os.Getenv("TEST_SOURCE_CONTROL_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("isolated MySQL not configured")
@@ -104,7 +117,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var name string
 	require.NoError(t, database.Raw("SELECT DATABASE()").Scan(&name).Error)
 	require.Equal(t, "lake_sourcecontrol_test", name, "refusing to modify a non-test database")
-	tables := []interface{}{&jobsnapshot.FamilyDiagnostic{}, &jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
+	tables := []interface{}{&jobsnapshot.RecoveryRequest{}, &jobsnapshot.FamilyProgress{}, &githubfamilies.Dependency{}, &jobsnapshot.FamilyDiagnostic{}, &jobsnapshot.TaskObservation{}, &jobsnapshot.RunWorkset{}, &jobsnapshot.RunWorkItem{}, &jobsnapshot.Record{}, &jobsnapshot.ScopeFence{}, &jobsnapshot.RESTCandidate{}, &jobsnapshot.ReprobeBudget{}, &jobsnapshot.ProbeTarget{}, &jobsnapshot.ProbeScopeBudget{}, &jobsnapshot.ReprobeRequestUsage{}, &core.Task{}, &core.Pipeline{}, &models.GithubConnection{}, &models.GithubRepo{}, &models.GithubRun{}, &models.GithubJob{}, &devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}}
 	require.NoError(t, database.Migrator().DropTable(tables...))
 	require.NoError(t, database.AutoMigrate(tables...))
 	for _, sql := range []string{
@@ -134,6 +147,9 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	repo.ConnectionId = 1
 	require.Nil(t, db.Create(&repo))
 	options := map[string]interface{}{"cciJobSnapshotVersion": 1, "connectionId": 1, "githubId": 100, "pipelineId": 999, "taskId": 999}
+	if recovery {
+		options["cciJobRecoveryVersion"] = 1
+	}
 	hash, err := jobsnapshot.OptionsHash(options)
 	require.NoError(t, err)
 	require.Nil(t, db.Create(&core.Pipeline{Model: common.Model{ID: 10}, BlueprintId: 159, Status: core.TASK_RUNNING}))
@@ -342,6 +358,7 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	require.Nil(t, db.Delete(&jobsnapshot.Record{}, dal.Where("connection=?", 1)))
 	normal, normalErr := jobsnapshot.NewBudgetedFetch(endpoint, httpClient, time.Second, func(context.Context) (bool, error) { return true, nil })
 	require.NoError(t, normalErr)
+	publication.Recovery = recovery
 	makeDriver := func() *runFamilyCollector {
 		return &runFamilyCollector{publication: *publication, normal: normal, principal: lease.Principal}
 	}
@@ -374,6 +391,28 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent bool) {
 	var replayed jobsnapshot.Record
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed, "restart cannot advance a completed family's generation or observation")
+	if recovery {
+		var payload githubfamilies.ObservationPayload
+		require.NoError(t, json.Unmarshal([]byte(frozen.Payload), &payload))
+		require.NotNil(t, payload.Recovery)
+		require.Equal(t, 1, payload.Recovery.DependencyVersion)
+		calls := restCalls.Load()
+		resumed := makeDriver()
+		require.NoError(t, runStage(resumed.Finalize))
+		require.Equal(t, calls, restCalls.Load(), "frozen recovery resume must perform no HTTP")
+		require.NoError(t, database.Exec("UPDATE _devlake_pipelines SET created_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 25 HOUR) WHERE id=10").Error)
+		now := time.Now().UTC().Add(-time.Minute)
+		require.NoError(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))
+		require.NoError(t, db.Create(&jobsnapshot.ProbeTarget{Connection: 1, RepositoryID: 100, Run: 999, Repository: "owner/repo", PriorityAt: now, NextProbe: now}))
+		require.NoError(t, db.Create(&jobsnapshot.FamilyDiagnostic{Task: 20, Connection: 1, RepositoryID: 100, Run: 999, Outcome: "CONNECTION_BUDGET", ObservedAt: now}))
+		bounded, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		require.NoError(t, driver.recoverDeferred(recoveryDeadlineContext{ctx: bounded}, 20), "expired queue must return without the one-minute wait")
+		require.Equal(t, calls, restCalls.Load(), "expired deferred queue must issue no HTTP")
+		require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
+		require.Error(t, runStage(makeDriver().Finalize), "frozen evidence must not bypass cancellation")
+		return
+	}
 	// Legacy identity lookup spends the shared durable budget and checkpoints
 	// only metadata. It does not change already published run/Jobs or evidence.
 	unknownID := input.Identity

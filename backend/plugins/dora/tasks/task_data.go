@@ -23,14 +23,16 @@ import (
 )
 
 type DoraApiParams struct {
-	ProjectName string
+	RecoveryPipeline uint64 `json:"recoveryPipeline,omitempty"`
+	ProjectName      string
 }
 
 type DoraOptions struct {
-	Tasks       []string `json:"tasks,omitempty"`
-	Since       string
-	ProjectName string  `json:"projectName"`
-	ScopeId     *string `json:"scopeId,omitempty"`
+	CCIMetricRecoveryVersion int      `json:"cciMetricRecoveryVersion,omitempty"`
+	Tasks                    []string `json:"tasks,omitempty"`
+	Since                    string
+	ProjectName              string  `json:"projectName"`
+	ScopeId                  *string `json:"scopeId,omitempty"`
 }
 
 type DoraTaskData struct {

@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"context"
+	"github.com/apache/incubator-devlake/core/metricrecovery"
 	"reflect"
 
 	"github.com/apache/incubator-devlake/core/dal"
@@ -40,6 +41,10 @@ var CalculateDeploymentCommitsDiffMeta = plugin.SubTaskMeta{
 
 func CalculateDeploymentCommitsDiff(taskCtx plugin.SubTaskContext) errors.Error {
 	data := taskCtx.GetData().(*RefdiffTaskData)
+	generation, recoveryErr := metricrecovery.Pipeline(taskCtx, data.Options.CCIMetricRecoveryVersion)
+	if recoveryErr != nil {
+		return recoveryErr
+	}
 	db := taskCtx.GetDal()
 	ctx := taskCtx.GetContext()
 	logger := taskCtx.GetLogger()
@@ -53,9 +58,9 @@ func CalculateDeploymentCommitsDiff(taskCtx plugin.SubTaskContext) errors.Error 
 	err := db.All(
 		&pairs,
 		dal.Select("dc.id, dc.commit_sha, p.commit_sha as prev_commit_sha"),
-		dal.From("cicd_deployment_commits dc"),
+		dal.From(metricrecovery.Table("cicd_deployment_commits", generation)+" dc"),
 		dal.Join("LEFT JOIN project_mapping pm ON (pm.table = 'cicd_scopes' AND pm.row_id = dc.cicd_scope_id)"),
-		dal.Join("LEFT JOIN cicd_deployment_commits p ON (dc.prev_success_deployment_commit_id = p.id)"),
+		dal.Join("LEFT JOIN "+metricrecovery.Table("cicd_deployment_commits", generation)+" p ON (dc.prev_success_deployment_commit_id = p.id)"),
 		dal.Where(
 			`
 			pm.project_name = ?

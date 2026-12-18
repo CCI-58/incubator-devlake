@@ -20,6 +20,7 @@ package tasks
 import (
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
+	"github.com/apache/incubator-devlake/core/metricrecovery"
 	"github.com/apache/incubator-devlake/core/models/domainlayer/devops"
 	"github.com/apache/incubator-devlake/core/plugin"
 	"github.com/apache/incubator-devlake/helpers/pluginhelper/api"
@@ -45,11 +46,15 @@ var EnrichPrevSuccessDeploymentCommitMeta = plugin.SubTaskMeta{
 func EnrichPrevSuccessDeploymentCommit(taskCtx plugin.SubTaskContext) errors.Error {
 	db := taskCtx.GetDal()
 	data := taskCtx.GetData().(*DoraTaskData)
+	generation, recoveryErr := metricrecovery.Pipeline(taskCtx, data.Options.CCIMetricRecoveryVersion)
+	if recoveryErr != nil {
+		return recoveryErr
+	}
 	// step 1. select all successful deployments in the project and sort them by cicd_scope_id, repo_url, env
 	// and finished_date
 	var clauses = []dal.Clause{
 		dal.Select("dc.*"),
-		dal.From("cicd_deployment_commits dc"),
+		dal.From(metricrecovery.Table("cicd_deployment_commits", generation) + " dc"),
 		dal.Where(`
 			dc.finished_date IS NOT NULL
 			AND dc.environment IS NOT NULL
@@ -107,7 +112,7 @@ func EnrichPrevSuccessDeploymentCommit(taskCtx plugin.SubTaskContext) errors.Err
 			prev_repo_url = deploymentCommit.RepoUrl
 			prev_env = deploymentCommit.Environment
 			prev_success_deployment_id = deploymentCommit.Id
-			return []interface{}{deploymentCommit}, nil
+			return []interface{}{metricrecovery.Output(deploymentCommit, generation)}, nil
 		},
 	})
 	if err != nil {

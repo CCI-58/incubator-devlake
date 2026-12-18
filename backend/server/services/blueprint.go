@@ -347,15 +347,33 @@ func createPipelineByBlueprintWithReceipt(blueprint *models.Blueprint, syncPolic
 		plan = blueprint.Plan
 	}
 
-	if len(familyVersion) > 1 || (len(familyVersion) == 1 && familyVersion[0] != 0 && familyVersion[0] != 1) {
+	if len(familyVersion) > 1 || (len(familyVersion) == 1 && familyVersion[0] != 0 && familyVersion[0] != 1 && familyVersion[0] != 2) {
 		return nil, errors.BadInput.New("invalid GitHub family protocol")
 	}
-	if len(familyVersion) == 1 && familyVersion[0] == 1 {
+	if len(familyVersion) == 1 && familyVersion[0] >= 1 {
 		if receipt == nil || GithubFamilyCapability() != 1 {
 			return nil, errors.HttpStatus(409).New("GitHub family capability unavailable")
 		}
 		if err := enableGithubFamilyPlan(plan); err != nil {
 			return nil, err
+		}
+		if familyVersion[0] == 2 {
+			if GithubRecoveryCapability() != 1 {
+				return nil, errors.HttpStatus(409).New("GitHub recovery capability unavailable")
+			}
+			for _, stage := range plan {
+				for _, task := range stage {
+					if task.Plugin == "github_graphql" && task.Options[githubSnapshotOption] != nil {
+						task.Options["cciJobRecoveryVersion"] = 1
+					}
+					if task.Plugin == "dora" || task.Plugin == "refdiff" {
+						if task.Options == nil {
+							task.Options = map[string]interface{}{}
+						}
+						task.Options["cciMetricRecoveryVersion"] = 1
+					}
+				}
+			}
 		}
 	}
 	newPipeline := models.NewPipeline{}

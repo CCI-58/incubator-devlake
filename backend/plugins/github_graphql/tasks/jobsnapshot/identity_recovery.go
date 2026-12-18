@@ -30,7 +30,7 @@ import (
 // RecoverRunIdentity reads metadata for an existing ID, never inventing an
 // attempt or turning a 404 into a complete empty family. It shares the durable
 // queue and HTTP quota with Jobs probes. Its body is a candidate, not publication.
-func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identity, endpoint string, client *http.Client, timeout time.Duration, limit int) (Identity, bool, error) {
+func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identity, endpoint string, client *http.Client, timeout time.Duration, limit int, recovery ...bool) (Identity, bool, error) {
 	parts := strings.Split(id.Repository, "/")
 	if id.Connection != lease.Connection || id.RepositoryID != lease.RepositoryID || id.Run <= 0 || len(parts) != 2 || !safeName(parts[0]) || !safeName(parts[1]) {
 		return id, false, fmt.Errorf("invalid legacy GitHub run identity")
@@ -53,6 +53,9 @@ func RecoverRunIdentity(ctx context.Context, db dal.Dal, lease Lease, id Identit
 	fetch, err := NewBudgetedFetch(endpoint, client, timeout, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		if len(recovery) == 1 && recovery[0] {
+			return ReserveRecoveryProbe(ctx, db, lease, id, limit, &started, &reason)
 		}
 		return reserveProbeReason(db, lease.Connection, lease.Request, limit, &id, &started, &reason)
 	})

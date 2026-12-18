@@ -28,6 +28,7 @@ import (
 )
 
 type GithubOptions struct {
+	CCIJobRecoveryVersion int                       `json:"cciJobRecoveryVersion,omitempty" mapstructure:"cciJobRecoveryVersion,omitempty"`
 	CCIJobSnapshotVersion int                       `json:"cciJobSnapshotVersion,omitempty" mapstructure:"cciJobSnapshotVersion,omitempty"`
 	ConnectionId          uint64                    `json:"connectionId" mapstructure:"connectionId,omitempty"`
 	ScopeConfigId         uint64                    `json:"scopeConfigId" mapstructure:"scopeConfigId,omitempty"`

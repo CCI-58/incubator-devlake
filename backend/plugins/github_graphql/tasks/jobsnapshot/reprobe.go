@@ -122,6 +122,12 @@ func reserveProbe(db dal.Dal, connection uint64, request string, hourlyLimit int
 }
 
 func reserveProbeReason(db dal.Dal, connection uint64, request string, hourlyLimit int, target *Identity, started *bool, reason *string) (bool, errors.Error) {
+	return reserveProbeForObservation(db, connection, request, request, hourlyLimit, target, started, reason)
+}
+
+// Recovery requests share their original observation identity: three budget
+// slices must never count as three independent confirmations of missing data.
+func reserveProbeForObservation(db dal.Dal, connection uint64, request, observationRequest string, hourlyLimit int, target *Identity, started *bool, reason *string, fair ...bool) (bool, errors.Error) {
 	if reason != nil {
 		*reason = ""
 	}
@@ -223,7 +229,16 @@ func reserveProbeReason(db dal.Dal, connection uint64, request string, hourlyLim
 		}
 		if !*started {
 			var head ProbeTarget
-			if err := tx.First(&head, dal.Where("connection=? AND repository_id=? AND next_probe<=? AND (missing_last_request IS NULL OR missing_last_request<>?)", connection, target.RepositoryID, now, request), dal.Orderby("priority_at ASC,run ASC"), dal.Lock(true, false)); err != nil {
+			var headErr errors.Error
+			if len(fair) == 1 && fair[0] {
+				clauses := recoveryTargetClauses(connection, target.RepositoryID, observationRequest, now)
+				lane := []int{0, 0, 1, 2}[scope.Used%4]
+				clauses = append(clauses, dal.Orderby(fmt.Sprintf("CASE WHEN %s=%d THEN 0 ELSE 1 END,p.priority_at ASC,p.run ASC", recoveryLane, lane)), dal.Lock(true, false))
+				headErr = tx.First(&head, clauses...)
+			} else {
+				headErr = tx.First(&head, dal.Where("connection=? AND repository_id=? AND next_probe<=? AND (missing_last_request IS NULL OR missing_last_request<>?)", connection, target.RepositoryID, now, observationRequest), dal.Orderby("priority_at ASC,run ASC"), dal.Lock(true, false))
+			}
+			if err := headErr; err != nil {
 				if tx.IsErrorNotFound(err) {
 					return refused("QUEUE_WAIT")
 				}

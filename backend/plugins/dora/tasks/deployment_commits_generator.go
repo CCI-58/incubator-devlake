@@ -19,6 +19,7 @@ package tasks
 
 import (
 	"fmt"
+	"github.com/apache/incubator-devlake/core/metricrecovery"
 	"reflect"
 	"time"
 
@@ -62,6 +63,10 @@ type pipelineCommitEx struct {
 func GenerateDeploymentCommits(taskCtx plugin.SubTaskContext) errors.Error {
 	db := taskCtx.GetDal()
 	data := taskCtx.GetData().(*DoraTaskData)
+	generation, recoveryErr := metricrecovery.Pipeline(taskCtx, data.Options.CCIMetricRecoveryVersion)
+	if recoveryErr != nil {
+		return recoveryErr
+	}
 	// select all cicd_pipeline_commits from all "Deployments" in the project
 	// Note that failed records shall be included as well
 	noneSkippedResult := []string{devops.RESULT_FAILURE, devops.RESULT_SUCCESS}
@@ -103,21 +108,38 @@ func GenerateDeploymentCommits(taskCtx plugin.SubTaskContext) errors.Error {
 			noneSkippedResult,
 		),
 	}
-	if data.Options.ScopeId != nil {
-		clauses = append(clauses, dal.Where(`p.cicd_scope_id = ?`, data.Options.ScopeId))
-		// Clear previous results from the project
-		deleteSql := `DELETE FROM cicd_deployment_commits WHERE cicd_scope_id = ? and subtask_name = ?;`
-		err := db.Exec(deleteSql, data.Options.ScopeId, DORAGenerateDeploymentCommits)
-		if err != nil {
-			return errors.Default.Wrap(err, "error deleting previous cicd_deployment_commits")
+	if generation != 0 {
+		clauses = append(clauses, metricrecovery.ConfirmedPipeline(generation))
+		if data.Options.ScopeId != nil {
+			clauses = append(clauses, dal.Where("p.cicd_scope_id=?", data.Options.ScopeId))
+		} else {
+			clauses = append(clauses, dal.Join("JOIN project_mapping pm ON pm.table='cicd_scopes' AND pm.row_id=p.cicd_scope_id"), dal.Where("pm.project_name=?", data.Options.ProjectName))
+		}
+		var cleanup errors.Error
+		if data.Options.ScopeId != nil {
+			cleanup = db.Exec("DELETE FROM _cci_recovery_cicd_deployment_commits WHERE recovery_pipeline=? AND cicd_scope_id=?", generation, data.Options.ScopeId)
+		} else {
+			cleanup = db.Exec("DELETE FROM _cci_recovery_cicd_deployment_commits WHERE recovery_pipeline=? AND cicd_scope_id IN (SELECT row_id FROM project_mapping WHERE project_name=? AND `table`='cicd_scopes')", generation, data.Options.ProjectName)
+		}
+		if cleanup != nil {
+			return cleanup
 		}
 	} else {
-		clauses = append(clauses,
-			dal.Join("LEFT JOIN project_mapping pm ON (pm.table = 'cicd_scopes' AND pm.row_id = p.cicd_scope_id)"),
-			dal.Where(`pm.project_name = ?`, data.Options.ProjectName),
-		)
-		// Clear previous results from the project
-		deleteSql := `DELETE FROM cicd_deployment_commits
+		if data.Options.ScopeId != nil {
+			clauses = append(clauses, dal.Where(`p.cicd_scope_id = ?`, data.Options.ScopeId))
+			// Clear previous results from the project
+			deleteSql := `DELETE FROM cicd_deployment_commits WHERE cicd_scope_id = ? and subtask_name = ?;`
+			err := db.Exec(deleteSql, data.Options.ScopeId, DORAGenerateDeploymentCommits)
+			if err != nil {
+				return errors.Default.Wrap(err, "error deleting previous cicd_deployment_commits")
+			}
+		} else {
+			clauses = append(clauses,
+				dal.Join("LEFT JOIN project_mapping pm ON (pm.table = 'cicd_scopes' AND pm.row_id = p.cicd_scope_id)"),
+				dal.Where(`pm.project_name = ?`, data.Options.ProjectName),
+			)
+			// Clear previous results from the project
+			deleteSql := `DELETE FROM cicd_deployment_commits
 			WHERE cicd_scope_id IN (
 			SELECT cicd_scope_id
 			FROM (
@@ -127,9 +149,10 @@ func GenerateDeploymentCommits(taskCtx plugin.SubTaskContext) errors.Error {
 				WHERE pm.project_name = ?
 			) AS subquery
 			) AND subtask_name = ?;`
-		err := db.Exec(deleteSql, data.Options.ProjectName, DORAGenerateDeploymentCommits)
-		if err != nil {
-			return errors.Default.Wrap(err, "error deleting previous cicd_deployment_commits")
+			err := db.Exec(deleteSql, data.Options.ProjectName, DORAGenerateDeploymentCommits)
+			if err != nil {
+				return errors.Default.Wrap(err, "error deleting previous cicd_deployment_commits")
+			}
 		}
 	}
 	cursor, err := db.Cursor(clauses...)
@@ -142,7 +165,8 @@ func GenerateDeploymentCommits(taskCtx plugin.SubTaskContext) errors.Error {
 		RawDataSubTaskArgs: api.RawDataSubTaskArgs{
 			Ctx: taskCtx,
 			Params: DoraApiParams{
-				ProjectName: data.Options.ProjectName,
+				ProjectName:      data.Options.ProjectName,
+				RecoveryPipeline: generation,
 			},
 			Table: "cicd_pipeline_commits",
 		},
@@ -203,7 +227,7 @@ func GenerateDeploymentCommits(taskCtx plugin.SubTaskContext) errors.Error {
 				}
 			}
 			domainDeployCommit.SubtaskName = DORAGenerateDeploymentCommits
-			return []interface{}{domainDeployCommit}, nil
+			return []interface{}{metricrecovery.Output(domainDeployCommit, generation)}, nil
 		},
 	})
 	if err != nil {

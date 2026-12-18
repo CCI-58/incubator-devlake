@@ -26,9 +26,10 @@ type RefPairList [2]string
 type RefCommitPairs []RefCommitPair
 
 type RefdiffOptions struct {
-	RepoId string
-	Tasks  []string `json:"tasks,omitempty"`
-	Pairs  []RefPair
+	CCIMetricRecoveryVersion int `json:"cciMetricRecoveryVersion,omitempty"`
+	RepoId                   string
+	Tasks                    []string `json:"tasks,omitempty"`
+	Pairs                    []RefPair
 
 	TagsPattern string // The Pattern to match from all tags
 	TagsLimit   int    // How many tags be matched should be used.

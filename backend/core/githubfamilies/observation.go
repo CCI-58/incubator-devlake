@@ -39,23 +39,37 @@ type Observation struct {
 func (Observation) TableName() string { return "_tool_github_family_observations" }
 
 type ObservationPayload struct {
-	Version          int        `json:"version"`
-	Instance         string     `json:"instance"`
-	Request          string     `json:"request"`
-	Pipeline         uint64     `json:"pipeline"`
-	Task             uint64     `json:"task"`
-	Connection       uint64     `json:"connection"`
-	RepositoryID     int64      `json:"repositoryId"`
-	OptionsHash      string     `json:"optionsHash"`
-	Generation       uint64     `json:"generation"`
-	FullSync         bool       `json:"fullSync"`
-	RequestedSince   *time.Time `json:"requestedSince"`
-	From             time.Time  `json:"from"`
-	Until            time.Time  `json:"until"`
-	ListingDigest    string     `json:"listingDigest"`
-	Listed           int64      `json:"listed"`
-	Selected         int64      `json:"selected"`
-	UnknownDateCount int64      `json:"unknownDateCount"`
-	Unconfirmed      int64      `json:"unconfirmed"`
-	PlannedSubtasks  []string   `json:"plannedSubtasks"`
+	Recovery         *RecoverySummary `json:"recovery,omitempty"`
+	Version          int              `json:"version"`
+	Instance         string           `json:"instance"`
+	Request          string           `json:"request"`
+	Pipeline         uint64           `json:"pipeline"`
+	Task             uint64           `json:"task"`
+	Connection       uint64           `json:"connection"`
+	RepositoryID     int64            `json:"repositoryId"`
+	OptionsHash      string           `json:"optionsHash"`
+	Generation       uint64           `json:"generation"`
+	FullSync         bool             `json:"fullSync"`
+	RequestedSince   *time.Time       `json:"requestedSince"`
+	From             time.Time        `json:"from"`
+	Until            time.Time        `json:"until"`
+	ListingDigest    string           `json:"listingDigest"`
+	Listed           int64            `json:"listed"`
+	Selected         int64            `json:"selected"`
+	UnknownDateCount int64            `json:"unknownDateCount"`
+	Unconfirmed      int64            `json:"unconfirmed"`
+	PlannedSubtasks  []string         `json:"plannedSubtasks"`
+}
+
+// RecoverySummary is fixed with the task outcome, not reconstructed from the
+// mutable current queue. Request counts are reservations (never refunded).
+type RecoverySummary struct {
+	DependencyVersion  int              `json:"dependencyVersion"`
+	DependencyCount    int64            `json:"dependencyCount"`
+	DependencyHash     string           `json:"dependencyHash"`
+	Version            int              `json:"version"`
+	ReservedRequests   int64            `json:"reservedRequests"`
+	AdditionalRequests int              `json:"additionalRequests"`
+	Deadline           *time.Time       `json:"deadline,omitempty"`
+	Reasons            map[string]int64 `json:"reasons"`
 }
