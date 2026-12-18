@@ -82,3 +82,23 @@ func TestRecoveryMysqlContinuationOnlyForKnownFinalizerAndIsolatedOutputs(t *tes
 	require.NoError(t, database.Model(&models.Subtask{}).Where("task_id=20 AND name=?", stages[0].Name).Update("is_failed", true).Error)
 	require.False(t, canContinueGithubRecovery(10, []uint64{20}))
 }
+
+func TestRecoveryPlanRejectsUncoordinatedIsolation(t *testing.T) {
+	makePlan := func(github, metric interface{}) models.PipelinePlan {
+		return models.PipelinePlan{models.PipelineStage{
+			&models.PipelineTask{Plugin: "github_graphql", Options: map[string]interface{}{"cciJobRecoveryVersion": github}},
+			&models.PipelineTask{Plugin: "dora", Options: map[string]interface{}{"cciMetricRecoveryVersion": metric}},
+		}}
+	}
+	require.Nil(t, validateMetricRecoveryPlan(makePlan(0, 0), false, false))
+	require.Nil(t, validateMetricRecoveryPlan(makePlan(1, 1), true, true))
+	require.NotNil(t, validateMetricRecoveryPlan(makePlan(1, 1), false, true))
+	require.NotNil(t, validateMetricRecoveryPlan(makePlan(1, 1), true, false))
+	require.NotNil(t, validateMetricRecoveryPlan(makePlan(0, 1), true, true))
+	require.NotNil(t, validateMetricRecoveryPlan(makePlan(1, 0), true, true))
+	require.NotNil(t, validateMetricRecoveryPlan(makePlan(1, 2), true, true))
+	require.NotNil(t, validateMetricRecoveryPlan(makePlan(1, "1"), true, true))
+	plan := makePlan(1, 1)
+	plan[0] = append(plan[0], &models.PipelineTask{Plugin: "refdiff"})
+	require.NotNil(t, validateMetricRecoveryPlan(plan, true, true))
+}

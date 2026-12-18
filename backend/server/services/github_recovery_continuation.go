@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/apache/incubator-devlake/core/dal"
+	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"github.com/apache/incubator-devlake/core/models"
 )
@@ -93,4 +94,49 @@ func canContinueGithubRecovery(pipeline uint64, taskIDs []uint64) bool {
 		failures++
 	}
 	return failures > 0
+}
+
+// A public/custom plan cannot accidentally switch DORA to isolated output while
+// an older consumer still believes it is reading the ordinary result tables.
+func validateMetricRecoveryPlan(plan models.PipelinePlan, receipt, available bool) errors.Error {
+	recovery := false
+	metrics := 0
+	isolated := 0
+	for _, stage := range plan {
+		for _, task := range stage {
+			if task == nil {
+				return errors.BadInput.New("missing recovery task")
+			}
+			raw, err := json.Marshal(task.Options)
+			if err != nil {
+				return errors.Convert(err)
+			}
+			var options struct {
+				GitHub int `json:"cciJobRecoveryVersion"`
+				Metric int `json:"cciMetricRecoveryVersion"`
+			}
+			if json.Unmarshal(raw, &options) != nil {
+				return errors.BadInput.New("invalid recovery options")
+			}
+			if options.GitHub != 0 {
+				if options.GitHub != 1 || task.Plugin != "github_graphql" || !receipt || !available {
+					return errors.BadInput.New("unsupported GitHub recovery plan")
+				}
+				recovery = true
+			}
+			if task.Plugin == "dora" || task.Plugin == "refdiff" {
+				metrics++
+			}
+			if options.Metric != 0 {
+				if options.Metric != 1 || (task.Plugin != "dora" && task.Plugin != "refdiff") || !receipt || !available {
+					return errors.BadInput.New("unsupported metric recovery plan")
+				}
+				isolated++
+			}
+		}
+	}
+	if (isolated > 0 && !recovery) || (recovery && metrics != isolated) {
+		return errors.BadInput.New("incoherent recovery plan")
+	}
+	return nil
 }
