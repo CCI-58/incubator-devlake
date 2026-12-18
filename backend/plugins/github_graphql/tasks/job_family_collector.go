@@ -297,6 +297,10 @@ func (c *runFamilyCollector) collectRows(ctx plugin.SubTaskContext, rows []jobsn
 // task; PRs, Jira, Sonar and the sealed Run listing are not collected again.
 func (c *runFamilyCollector) recoverDeferred(ctx plugin.SubTaskContext, pageSize int) errors.Error {
 	for {
+		if done, err := jobsnapshot.FinishRecoveryIfLimited(ctx.GetContext(), c.publication.DB, c.publication.Lease); err != nil || done {
+			return err
+		}
+
 		rows, err := jobsnapshot.RecoveryCandidates(ctx.GetContext(), c.publication.DB, c.publication.Lease)
 		if err != nil {
 			return err
@@ -313,6 +317,9 @@ func (c *runFamilyCollector) recoverDeferred(ctx plugin.SubTaskContext, pageSize
 		}
 		var after jobsnapshot.ReprobeBudget
 		if err := c.publication.DB.First(&after, dal.Where("connection=?", c.publication.Lease.Connection)); err != nil {
+			return err
+		}
+		if done, err := jobsnapshot.FinishRecoveryIfLimited(ctx.GetContext(), c.publication.DB, c.publication.Lease); err != nil || done {
 			return err
 		}
 		if before.Used == after.Used && before.StartedAt.Equal(after.StartedAt) {

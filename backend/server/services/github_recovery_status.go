@@ -70,11 +70,11 @@ func githubRecoveryStatus(receipt collectionReceiptRow, pipeline *models.Pipelin
 	err := db.All(&count, dal.From("_tool_github_run_worksets ws"),
 		dal.Join("JOIN _tool_github_run_work_items w ON w.connection=ws.connection AND w.repository_id=ws.repository_id AND w.selected=true"),
 		dal.Where("ws.task IN ? AND ws.request=?", ids, receipt.Request),
-		dal.Select(`COUNT(*) AS selected, COALESCE(SUM(EXISTS(SELECT 1 FROM _tool_github_family_progress f
+		dal.Select(`COUNT(*) AS selected, COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM _tool_github_family_progress f
  JOIN _tool_github_job_snapshots s ON s.connection=f.connection AND s.repository_id=f.repository_id AND s.run=f.run AND s.attempt=f.attempt
  WHERE f.task=ws.task AND f.run=w.run_id AND f.connection=w.connection AND f.repository_id=w.repository_id
  AND s.state='COMPLETE' AND s.complete_task=f.task AND s.complete_pipeline=? AND s.generation=f.generation
- AND NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots n WHERE n.connection=s.connection AND n.repository_id=s.repository_id AND n.run=s.run AND n.attempt>s.attempt))),0) AS confirmed`, receipt.Pipeline))
+ AND NOT EXISTS (SELECT 1 FROM _tool_github_job_snapshots n WHERE n.connection=s.connection AND n.repository_id=s.repository_id AND n.run=s.run AND n.attempt>s.attempt)) THEN 1 ELSE 0 END),0) AS confirmed`, receipt.Pipeline))
 	if err != nil || count.Confirmed > count.Selected {
 		return nil
 	}

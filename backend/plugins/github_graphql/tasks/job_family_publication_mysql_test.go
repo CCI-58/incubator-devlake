@@ -74,6 +74,13 @@ func (familySubContext) GetName() string                 { return "Collect Workf
 func (familySubContext) GetContext() context.Context     { return context.Background() }
 func (familySubContext) TaskContext() plugin.TaskContext { return familyTestContext{} }
 
+type recoveryDeadlineContext struct {
+	familySubContext
+	ctx context.Context
+}
+
+func (c recoveryDeadlineContext) GetContext() context.Context { return c.ctx }
+
 type familyPluginFixture struct{}
 
 func (familyPluginFixture) Name() string        { return "github" }
@@ -393,6 +400,15 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent, recovery b
 		resumed := makeDriver()
 		require.NoError(t, runStage(resumed.Finalize))
 		require.Equal(t, calls, restCalls.Load(), "frozen recovery resume must perform no HTTP")
+		require.NoError(t, database.Exec("UPDATE _devlake_pipelines SET created_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 25 HOUR) WHERE id=10").Error)
+		now := time.Now().UTC().Add(-time.Minute)
+		require.NoError(t, db.Create(&jobsnapshot.RunWorkItem{Connection: 1, RepositoryID: 100, RunID: 999, Selected: true}))
+		require.NoError(t, db.Create(&jobsnapshot.ProbeTarget{Connection: 1, RepositoryID: 100, Run: 999, Repository: "owner/repo", PriorityAt: now, NextProbe: now}))
+		require.NoError(t, db.Create(&jobsnapshot.FamilyDiagnostic{Task: 20, Connection: 1, RepositoryID: 100, Run: 999, Outcome: "CONNECTION_BUDGET", ObservedAt: now}))
+		bounded, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		require.NoError(t, driver.recoverDeferred(recoveryDeadlineContext{ctx: bounded}, 20), "expired queue must return without the one-minute wait")
+		require.Equal(t, calls, restCalls.Load(), "expired deferred queue must issue no HTTP")
 		require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
 		require.Error(t, runStage(makeDriver().Finalize), "frozen evidence must not bypass cancellation")
 		return

@@ -85,25 +85,9 @@ func bindRecoveryRequest(ctx context.Context, db dal.Dal, lease Lease, ordinal i
 		return "", err
 	}
 	deadline := pipeline.CreatedAt.UTC().Add(24 * time.Hour)
-	// Read the same database clock used by budget windows.
-	clockSQL := "SELECT UTC_TIMESTAMP(6)"
-	if tx.Dialect() == "postgres" {
-		clockSQL = "SELECT clock_timestamp()"
-	}
-	cursor, err := tx.RawCursor(clockSQL)
+	now, err := recoveryClock(tx)
 	if err != nil {
 		return "", err
-	}
-	defer cursor.Close()
-	var now time.Time
-	if !cursor.Next() {
-		return "", errors.Default.New("recovery clock unavailable")
-	}
-	if err := cursor.Scan(&now); err != nil {
-		return "", errors.Convert(err)
-	}
-	if err := cursor.Close(); err != nil {
-		return "", errors.Convert(err)
 	}
 	if !now.Before(deadline) {
 		return "", nil
@@ -130,4 +114,69 @@ func bindRecoveryRequest(ctx context.Context, db dal.Dal, lease Lease, ordinal i
 		return "", err
 	}
 	return request, nil
+}
+
+func recoveryClock(tx dal.Transaction) (time.Time, errors.Error) {
+	clockSQL := "SELECT UTC_TIMESTAMP(6)"
+	if tx.Dialect() == "postgres" {
+		clockSQL = "SELECT clock_timestamp()"
+	}
+	cursor, err := tx.RawCursor(clockSQL)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer cursor.Close()
+	var now time.Time
+	if !cursor.Next() {
+		return time.Time{}, errors.Default.New("recovery clock unavailable")
+	}
+	if err := cursor.Scan(&now); err != nil {
+		return time.Time{}, errors.Convert(err)
+	}
+	if err := cursor.Close(); err != nil {
+		return time.Time{}, errors.Convert(err)
+	}
+
+	return now, nil
+}
+
+// Stop the entire task's deferred queue at its durable limit. Otherwise each
+// remaining lane head would spend another minute waiting after the budget ended.
+func FinishRecoveryIfLimited(ctx context.Context, db dal.Dal, lease Lease) (bool, errors.Error) {
+	tx := db.Begin()
+	defer func() { _ = tx.Rollback() }()
+	if _, err := lockOwnedScope(ctx, tx, lease); err != nil {
+		return false, err
+	}
+	var pipeline core.Pipeline
+	if err := tx.First(&pipeline, dal.Where("id=?", lease.Pipeline)); err != nil {
+		return false, err
+	}
+	now, err := recoveryClock(tx)
+	if err != nil {
+		return false, err
+	}
+	reason := ""
+	if !now.Before(pipeline.CreatedAt.UTC().Add(24 * time.Hour)) {
+		reason = "RECOVERY_EXPIRED"
+	} else {
+		count, err := tx.Count(dal.From("_tool_github_recovery_requests r"),
+			dal.Join("JOIN _tool_github_reprobe_request_usage u ON u.connection=r.connection AND u.request=r.request"),
+			dal.Where("r.connection=? AND r.root=? AND r.instance=? AND r.pipeline=? AND r.ordinal BETWEEN 0 AND 3 AND u.used>=100", lease.Connection, lease.Request, lease.Instance, lease.Pipeline))
+		if err != nil {
+			return false, err
+		}
+		if count == 4 {
+			reason = "RECOVERY_EXHAUSTED"
+		}
+	}
+	if reason == "" {
+		return false, nil
+	}
+	if err := tx.UpdateColumns(&FamilyDiagnostic{}, []dal.DalSet{
+		{ColumnName: "outcome", Value: reason}, {ColumnName: "observed_at", Value: now}, {ColumnName: "http_status", Value: 0},
+	}, dal.Where("task=? AND connection=? AND repository_id=? AND outcome IN ?", lease.Task, lease.Connection, lease.RepositoryID, []string{"REQUEST_BUDGET", "CONNECTION_BUDGET", "SCOPE_BUDGET", "QUEUE_WAIT", "BACKOFF"})); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }

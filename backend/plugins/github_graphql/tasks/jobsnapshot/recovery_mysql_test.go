@@ -303,3 +303,51 @@ func TestRecoveryMysqlLargeWorksetKeepsAllThreeLanesMoving(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 19890, pending, "scheduling is not publication")
 }
+
+func TestRecoveryMysqlLimitFinalizesTheWholeDeferredQueue(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired=%v", expired), func(t *testing.T) {
+			db, database, lease := recoveryFixture(t)
+			now := time.Now().UTC()
+			diagnostics := make([]FamilyDiagnostic, 0, 1189)
+			for i := 0; i < 1189; i++ {
+				diagnostics = append(diagnostics, FamilyDiagnostic{Task: lease.Task, Connection: lease.Connection, RepositoryID: lease.RepositoryID, Run: int64(i + 100), Outcome: "CONNECTION_BUDGET", ObservedAt: now})
+			}
+			require.NoError(t, database.CreateInBatches(diagnostics, 100).Error)
+			require.NoError(t, db.Create(&FamilyDiagnostic{Task: lease.Task, Connection: lease.Connection, RepositoryID: lease.RepositoryID, Run: 9999, Outcome: "COMPLETE", ObservedAt: now}))
+			for ordinal := 0; ordinal < 4; ordinal++ {
+				request, err := bindRecoveryRequest(context.Background(), db, lease, ordinal)
+				require.NoError(t, err)
+				used := 100
+				if ordinal == 3 {
+					used = 99
+				}
+				require.NoError(t, db.Create(&ReprobeRequestUsage{Connection: lease.Connection, Request: request, Used: used}))
+			}
+			done, err := FinishRecoveryIfLimited(context.Background(), db, lease)
+			require.NoError(t, err)
+			require.False(t, done, "399 requests must not terminate recovery")
+			expected := "RECOVERY_EXHAUSTED"
+			if expired {
+				require.NoError(t, database.Exec("UPDATE _devlake_pipelines SET created_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 25 HOUR) WHERE id=?", lease.Pipeline).Error)
+				expected = "RECOVERY_EXPIRED"
+			} else {
+				require.NoError(t, database.Model(&ReprobeRequestUsage{}).Where("connection=?", lease.Connection).Update("used", 100).Error)
+			}
+			done, err = FinishRecoveryIfLimited(context.Background(), db, lease)
+			require.NoError(t, err)
+			require.True(t, done)
+			var count int64
+			require.NoError(t, database.Model(&FamilyDiagnostic{}).Where("outcome=?", expected).Count(&count).Error)
+			require.EqualValues(t, 1189, count, "all deferred families must finish together")
+			require.NoError(t, database.Model(&FamilyDiagnostic{}).Where("outcome='COMPLETE'").Count(&count).Error)
+			require.EqualValues(t, 1, count, "confirmed data remains confirmed")
+			done, err = FinishRecoveryIfLimited(context.Background(), dalgorm.NewDalgorm(database), lease)
+			require.NoError(t, err)
+			require.True(t, done, "restart must not reopen an exhausted queue")
+			require.NoError(t, database.Exec("UPDATE _devlake_cci_collection_receipts SET cancel_requested=true").Error)
+			_, err = FinishRecoveryIfLimited(context.Background(), db, lease)
+			require.Error(t, err)
+		})
+	}
+}
