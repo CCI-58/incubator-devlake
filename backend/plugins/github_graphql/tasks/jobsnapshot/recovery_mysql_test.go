@@ -238,7 +238,7 @@ func TestRecoveryMysqlDependencyBoundsAreCurrentAndImmutable(t *testing.T) {
 	body := []byte(`{"id":11,"repository":{"id":100},"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T12:00:00Z","status":"completed"}`)
 	require.NoError(t, database.Model(&RunWorkItem{}).Where("run_id=11").Update("run_body", body).Error)
 	// Identical old candidate metadata is deliberately NOT a current observation.
-	require.NoError(t, db.Create(&RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: 12, Selected: true, Listed: false, RunBody: body}))
+	require.NoError(t, db.Create(&RunWorkItem{Connection: lease.Connection, RepositoryID: lease.RepositoryID, RunID: 12, Selected: false, Listed: false, RunBody: body}))
 	freeze := func() (*githubfamilies.RecoverySummary, errors.Error) {
 		tx := db.Begin()
 		defer tx.Rollback()
@@ -258,6 +258,7 @@ func TestRecoveryMysqlDependencyBoundsAreCurrentAndImmutable(t *testing.T) {
 	require.Zero(t, rows[1].ClosedMicros)
 	require.Zero(t, rows[1].CreatedMicros)
 	require.False(t, rows[0].Complete)
+	require.False(t, rows[1].Complete, "unselected historical runs remain unconfirmed dependencies, not certified empty history")
 	again, err := freeze()
 	require.NoError(t, err)
 	require.Equal(t, summary, again)
