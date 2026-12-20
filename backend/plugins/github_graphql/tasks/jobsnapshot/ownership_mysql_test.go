@@ -161,7 +161,7 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	work, listingErr := CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), goodFetch)
 	require.NoError(t, listingErr)
 	require.True(t, work.Sealed)
-	require.EqualValues(t, 1, work.UnknownDateCount, "undated history is explicit uncertainty, not thousands of remote probes")
+	require.Zero(t, work.UnknownDateCount, "unlisted undated history is retained but is not current collection work")
 	var retained RunWorkItem
 	require.Nil(t, db.First(&retained, dal.Where("run_id=?", 4)))
 	require.False(t, retained.Selected)
@@ -172,12 +172,19 @@ func TestOwnedSnapshotMysqlRejectsStaleCancelledAndChangedCredential(t *testing.
 	require.EqualValues(t, 1, work.Count, "only newly listed rows count as enumeration")
 	items, readErr := ReadRunWorkset(context.Background(), dalgorm.NewDalgorm(database), owned, 0, 10)
 	require.Nil(t, readErr)
-	require.Len(t, items, 5)
-	require.EqualValues(t, 6, items[0].RunID)
-	require.False(t, items[0].Listed, "missing is retained, not confirmed complete or deleted")
-	require.EqualValues(t, 9, items[3].RunID)
-	require.True(t, items[3].Listed)
-	require.NotEmpty(t, items[3].RunBody)
+	require.Len(t, items, 1, "old missing runs cannot exhaust the new collection's recovery budget")
+	require.EqualValues(t, 9, items[0].RunID)
+	require.True(t, items[0].Listed)
+	require.NotEmpty(t, items[0].RunBody)
+	for _, run := range []int64{6, 7, 8, 11} {
+		var archived RunWorkItem
+		require.Nil(t, db.First(&archived, dal.Where("run_id=?", run)))
+		require.False(t, archived.Selected)
+		require.False(t, archived.Listed)
+	}
+	var oldGap Record
+	require.Nil(t, db.First(&oldGap, dal.Where("run=?", 8)))
+	require.Equal(t, string(SourceUnavailable), oldGap.State, "absence is not converted to successful collection")
 	_, listingErr = CollectRunWorkset(context.Background(), db, owned, listingStart, listingStart.Add(time.Second), goodFetch)
 	require.NoError(t, listingErr)
 	require.Equal(t, 2, listingCalls, "sealed same-task enumeration is idempotent")

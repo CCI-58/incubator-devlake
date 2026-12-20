@@ -44,9 +44,10 @@ type RunWorkset struct {
 
 func (RunWorkset) TableName() string { return "_tool_github_run_worksets" }
 
-// RunWorkItem keeps the union of pre-existing runs, unfinished candidates and
-// newly listed runs. Listed=false means unconfirmed by this enumeration, NOT
-// deleted or outside a metric's lookback. RunBody may then be an older candidate.
+// RunWorkItem retains pre-existing runs, unfinished candidates and newly listed
+// runs. After a complete enumeration, only listed runs are selected for this
+// collection. Missing history is retained for diagnostics and dependency proofs,
+// never certified as deleted or complete. RunBody may then be an older candidate.
 // This stores at most one candidate body per run, not a payload per collection.
 // Normal run/Jobs/domain data stays in place until fenced atomic publication.
 type RunWorkItem struct {
@@ -100,9 +101,17 @@ func CollectRunWorkset(ctx context.Context, db dal.Dal, lease Lease, from, until
 	if count != listing.Count {
 		return RunWorkset{}, errors.Default.New("GitHub staged listing count changed")
 	}
-	// Period changes may deselect an interrupted target with no remaining gap
-	// or candidate. Remove only its scheduling row so it cannot block FIFO.
-	// Unresolved snapshots/checkpoints were explicitly retained in the union.
+	// A normal collection refreshes the source's current inventory. Historical
+	// rows absent from a complete listing must not consume the bounded fallback
+	// allowance forever. Keep their data and evidence; freezeDependencies still
+	// includes them as unconfirmed, so absence never certifies historical coverage.
+	// Do this only after successful enumeration; a partial/failed list cannot
+	// withdraw work or make a previous gap disappear.
+	if err := tx.UpdateColumns(&RunWorkItem{}, []dal.DalSet{{ColumnName: "selected", Value: false}}, worksetWhere(lease), dal.Where("listed=?", false)); err != nil {
+		return RunWorkset{}, err
+	}
+	// Remove only scheduling rows for targets outside this collection. Retained
+	// snapshots and REST checkpoints are not deleted and can be used on reappearance.
 	if tx.HasTable(&ProbeTarget{}) {
 		if err := tx.Delete(&ProbeTarget{}, worksetWhere(lease), dal.Where(`NOT EXISTS (SELECT 1 FROM _tool_github_run_work_items w WHERE w.connection=_tool_github_reprobe_targets.connection AND w.repository_id=_tool_github_reprobe_targets.repository_id AND w.run_id=_tool_github_reprobe_targets.run AND w.selected=true)`)); err != nil {
 			return RunWorkset{}, err
@@ -287,9 +296,9 @@ func ReadRunWorkset(ctx context.Context, db dal.Dal, lease Lease, after int64, l
 // count after that would make repaired history remain permanently unprovable.
 func countUndatedRuns(tx dal.Transaction, lease Lease) (int64, errors.Error) {
 	return tx.Count(dal.From("_tool_github_runs"), dal.Where(`connection_id=? AND repo_id=? AND github_created_at IS NULL
- AND NOT EXISTS (SELECT 1 FROM _tool_github_run_work_items w
+ AND EXISTS (SELECT 1 FROM _tool_github_run_work_items w
  WHERE w.connection=? AND w.repository_id=? AND w.run_id=_tool_github_runs.id
- AND w.candidate_created_at IS NOT NULL)`, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID))
+ AND w.selected=true AND w.candidate_created_at IS NULL)`, lease.Connection, lease.RepositoryID, lease.Connection, lease.RepositoryID))
 }
 
 // RefreshUnknownDates runs after bounded identity recovery and before freezing
