@@ -162,6 +162,9 @@ func TestRunListingRejectsCountChangesDuplicatesAndIncompletePages(t *testing.T)
 			})
 			got, err := ListRunCandidates(context.Background(), 100, listingStart, listingStart.Add(time.Second), fetch, func([]json.RawMessage) error { return nil })
 			require.Error(t, err)
+			if scenario == "short" {
+				require.EqualError(t, err, "GitHub run listing ended before its total (repository=100 from=2020-01-01T00:00:00Z until=2020-01-01T00:00:01Z page=2 expected=31 seen=30 returned=0)")
+			}
 			require.Empty(t, got.Digest)
 			require.Zero(t, got.Count)
 		})

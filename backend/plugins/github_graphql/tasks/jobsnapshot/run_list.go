@@ -209,7 +209,8 @@ func ListRunCandidates(ctx context.Context, repositoryID int64, from, until time
 				return nil
 			}
 			if len(*current.Runs) != 30 {
-				return fmt.Errorf("GitHub run listing ended before its total")
+				return fmt.Errorf("GitHub run listing ended before its total (repository=%d from=%s until=%s page=%d expected=%d seen=%d returned=%d)",
+					repositoryID, start.Format(time.RFC3339), end.Format(time.RFC3339), number, total, len(seen), len(*current.Runs))
 			}
 			current, err = read(start, end, number+1)
 			if err != nil {
