@@ -465,20 +465,21 @@ func testBatchJobsPublicationMysqlRecovery(t *testing.T, newerParent, recovery b
 	require.Nil(t, db.First(&replayed))
 	require.Equal(t, retained, replayed)
 
-	// Reset only this isolated fixture's frozen row to exercise the first
-	// incomplete seal, in addition to the immutable-rewrite rejection above.
+	// Reset only this isolated fixture's frozen row to exercise the first seal.
+	// 変更理由: 完全性ゲート除去後、未確認(incomplete=1)が残っていても Finalize は成功する。
+	// journal は SUBTASK_STARTED / SUBTASK_SUCCEEDED のみを記録し、SUBTASK_FAILED や
+	// SUBTASK_SOURCE_INCOMPLETE は発生しない。欠損件数は TaskObservation に引き続き記録される。
 	require.NoError(t, db.Delete(&jobsnapshot.TaskObservation{}, dal.Where("task=?", 20)))
 	var knownEvents []core.CollectionObservation
 	finalErr := collectionjournal.Run(familySubContext{}, 10, 20, incomplete.Finalize, func(row *core.CollectionObservation) coreerrors.Error {
 		knownEvents = append(knownEvents, *row)
 		return nil
 	})
-	require.NotNil(t, finalErr)
-	require.NotNil(t, finalErr.As(coreerrors.SourceIncomplete))
-	require.Len(t, knownEvents, 3)
-	require.Equal(t, "SUBTASK_FAILED", knownEvents[1].Event)
-	require.Equal(t, "SUBTASK_SOURCE_INCOMPLETE", knownEvents[2].Event)
-	require.Equal(t, knownEvents[1].AttemptID, knownEvents[2].AttemptID)
+	require.NoError(t, finalErr)
+	require.Len(t, knownEvents, 2)
+	require.Equal(t, "SUBTASK_STARTED", knownEvents[0].Event)
+	require.Equal(t, "SUBTASK_SUCCEEDED", knownEvents[1].Event)
+	require.Equal(t, knownEvents[0].AttemptID, knownEvents[1].AttemptID)
 	var incompleteObservation jobsnapshot.TaskObservation
 	require.NoError(t, db.First(&incompleteObservation))
 	var unknown jobsnapshot.ProbeTarget

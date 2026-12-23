@@ -19,7 +19,6 @@ package tasks
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -341,13 +340,13 @@ func (c *runFamilyCollector) Finalize(ctx plugin.SubTaskContext) errors.Error {
 	if err := c.CollectJobs(ctx); err != nil {
 		return err
 	}
-	// Freeze the outcome before returning success or known incompleteness. This
-	// also rechecks ownership; terminal/writer proof remains the server's job.
+	// Freeze the outcome before returning success. This also rechecks ownership;
+	// terminal/writer proof remains the server's job.
+	// 変更理由: 完全性ゲート除去(ユーザー判断 / CCI PR #4169 の DevLake 対側)。未確認 run が
+	// 残っていてもタスクは成功とし、欠損があっても指標を公開できるようにする。欠損件数(c.incomplete)は
+	// FreezeTaskObservation が観測へ記録し続けるため、監査可能性は維持される。
 	if err := jobsnapshot.FreezeTaskObservation(ctx, c.publication.DB, c.publication.Lease, c.incomplete); err != nil {
 		return err
-	}
-	if c.incomplete != 0 {
-		return errors.SourceIncomplete.New(fmt.Sprintf("CCI_GITHUB_SOURCE_INCOMPLETE: %d run families remain unconfirmed; prior data retained", c.incomplete))
 	}
 	return nil
 }

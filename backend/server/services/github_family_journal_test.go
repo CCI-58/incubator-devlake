@@ -129,3 +129,40 @@ func TestReceiptGithubFamilyJournalIgnoresAmbiguousOlderStartsAfterVerifiedRetry
 		require.Equal(t, first.AttemptID, proof[0].Attempt)
 	}
 }
+
+// 変更理由: 完全性ゲート除去後の新形式を検証。TASK_COMPLETED・全ステージ成功・marker 無しなら
+// unconfirmed>0 でも受理する。
+func TestReceiptGithubFamilyJournalAcceptsCompletedWithUnconfirmed(t *testing.T) {
+	task, p, stages, events := githubJournalFixture(false)
+	p.Unconfirmed = 5
+	result, err := validateGithubFamilyJournal(task, p, stages, events)
+	require.NoError(t, err)
+	require.Len(t, result, 7)
+	require.Empty(t, result[6].SourceIncomplete, "new form carries no source-incomplete marker on the finalizer")
+}
+
+// 変更理由: 後方互換(A)の束ね整合ガード。通常失敗や「COMPLETED と失敗/marker の混在」を
+// 有効な観測として通さないことを担保する。
+func TestReceiptGithubFamilyJournalDualAcceptGuards(t *testing.T) {
+	t.Run("ordinary-failure-zero-unconfirmed", func(t *testing.T) {
+		task, p, stages, events := githubJournalFixture(true)
+		p.Unconfirmed = 0 // unconfirmed==0 の FAILED は通常失敗であり source-incomplete ではない
+		_, err := validateGithubFamilyJournal(task, p, stages, events)
+		require.Error(t, err)
+	})
+	t.Run("completed-with-failed-finalizer", func(t *testing.T) {
+		task, p, stages, events := githubJournalFixture(true)
+		task.Status = models.TASK_COMPLETED // COMPLETED なのに finalizer が失敗/marker 付き
+		_, err := validateGithubFamilyJournal(task, p, stages, events)
+		require.Error(t, err)
+	})
+	t.Run("completed-unconfirmed-with-stray-marker", func(t *testing.T) {
+		task, p, stages, events := githubJournalFixture(false)
+		p.Unconfirmed = 2
+		last := events[len(events)-1] // finalizer の SUBTASK_SUCCEEDED
+		last.ID, last.Event = uuid.NewString(), "SUBTASK_SOURCE_INCOMPLETE"
+		events = append(events, last) // 新形式に紛れ込んだ marker は弾く
+		_, err := validateGithubFamilyJournal(task, p, stages, events)
+		require.Error(t, err)
+	})
+}

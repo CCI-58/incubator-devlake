@@ -57,7 +57,12 @@ func validateGithubFamilyJournal(task models.Task, payload githubfamilies.Observ
 		return invalid()
 	}
 	incomplete := payload.Unconfirmed > 0
-	if (incomplete && task.Status != models.TASK_FAILED) || (!incomplete && task.Status != models.TASK_COMPLETED) {
+	// 変更理由: 完全性ゲート除去(ユーザー判断 / CCI PR #4169)。unconfirmed>0 でも新形式
+	// (TASK_COMPLETED + marker 無し)を許容する。後方互換(A)として旧形式(TASK_FAILED + marker 有り)
+	// も受理するが、両者を legacyFailed で束ねて整合させ、通常失敗(unconfirmed==0 なのに FAILED 等)の
+	// 誤通過は防ぐ。legacyFailed=true のときのみ finalizer が失敗/marker 付き、それ以外は全ステージ成功。
+	legacyFailed := incomplete && task.Status == models.TASK_FAILED
+	if !legacyFailed && task.Status != models.TASK_COMPLETED {
 		return invalid()
 	}
 	actual := map[string]models.Subtask{}
@@ -65,8 +70,10 @@ func validateGithubFamilyJournal(task models.Task, payload githubfamilies.Observ
 		if _, exists := actual[stage.Name]; exists {
 			return invalid()
 		}
+		// 変更理由: dual-accept(上記参照)。finalizer が失敗扱いなのは旧形式(legacyFailed)のみ。
+		// 新形式では全ステージ IsFailed=false を要求し、TASK_COMPLETED なのに失敗ステージが混じる不整合を弾く。
 		if stage.TaskID != task.ID || stage.BeganAt == nil || stage.FinishedAt == nil || stage.FinishedAt.Before(*stage.BeganAt) || stage.FinishedAt.After(*task.FinishedAt) ||
-			stage.IsFailed != (incomplete && stage.Name == githubfamilies.Finalizer) {
+			stage.IsFailed != (legacyFailed && stage.Name == githubfamilies.Finalizer) {
 			return invalid()
 		}
 		actual[stage.Name] = stage
@@ -146,7 +153,9 @@ func validateGithubFamilyJournal(task models.Task, payload githubfamilies.Observ
 		if !exists || v == nil || latestStarts[name] != 1 || v.finish == nil || v.start.RecordedAt.Before(*stage.BeganAt) || v.finish.RecordedAt.After(*stage.FinishedAt) {
 			return invalid()
 		}
-		gap := incomplete && name == githubfamilies.Finalizer
+		// 変更理由: dual-accept(上記参照)。SOURCE_INCOMPLETE marker を伴うのは旧形式(legacyFailed)の
+		// finalizer のみ。新形式では finalizer を含め全ステージ SUBTASK_SUCCEEDED + marker 無しを要求する。
+		gap := legacyFailed && name == githubfamilies.Finalizer
 		if gap && (v.finish.Event != "SUBTASK_FAILED" || v.gap == nil) || !gap && (v.finish.Event != "SUBTASK_SUCCEEDED" || v.gap != nil) {
 			return invalid()
 		}
