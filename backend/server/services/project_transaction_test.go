@@ -161,7 +161,7 @@ func TestProjectTransactionMysqlIsolation(t *testing.T) {
 	require.Nil(t, output)
 	require.Error(t, failure)
 	require.True(t, observed)
-	for _, table := range []string{"projects", "project_metric_settings", "blueprints"} {
+	for _, table := range []string{(models.Project{}).TableName(), (models.ProjectMetricSetting{}).TableName(), (models.Blueprint{}).TableName()} {
 		column := "project_name"
 		if table == "projects" {
 			column = "name"
