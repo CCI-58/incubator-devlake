@@ -282,7 +282,9 @@ func (p GithubGraphql) PrepareTaskData(taskCtx plugin.TaskContext, options map[s
 		RegexEnricher: regexEnricher,
 	}
 
-	if op.CCIJobSnapshotVersion != 0 {
+	// 変更理由(C59-2009): native fallback 有効時は family collector を構築せず(lease 取得もせず)、
+	// 原生の増分収集経路を使う。既定 false で従来挙動。
+	if op.CCIJobSnapshotVersion != 0 && !tasks.GithubFamilyNativeFallback() {
 		collector, prepareErr := tasks.NewRunFamilyCollector(taskCtx, taskData, connection, httpClient)
 		if prepareErr != nil {
 			apiClient.Release()

@@ -18,16 +18,28 @@ limitations under the License.
 package tasks
 
 import (
+	"github.com/apache/incubator-devlake/core/config"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"github.com/apache/incubator-devlake/core/plugin"
 	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
 )
 
+// 変更理由(C59-2009): CCI_GITHUB_FAMILY_NATIVE_FALLBACK=true のとき、受付済みの
+// CCIJobSnapshotVersion に関わらず family 収集(毎回 [timeAfter,現在] 全量=約3時間)を使わず、
+// DevLake 原生の増分収集経路へ戻す。既定 false で従来挙動を維持する。段階配備・退役(C59-2010)用。
+func GithubFamilyNativeFallback() bool {
+	return config.GetConfig().GetBool("CCI_GITHUB_FAMILY_NATIVE_FALLBACK")
+}
+
 // Preserve existing subtask keys and defaults. Only the explicit versioned path
 // bypasses the legacy raw/extract/converter purges; nil preparation never falls
 // back to those purges.
 func familyCollector(ctx plugin.SubTaskContext) (githubTasks.GithubRunFamilyCollector, bool, errors.Error) {
+	// 変更理由(C59-2009): native fallback 有効時は常に原生経路(enabled=false)へ。
+	if GithubFamilyNativeFallback() {
+		return nil, false, nil
+	}
 	data := ctx.GetData().(*githubTasks.GithubTaskData)
 	if data.Options.CCIJobSnapshotVersion == 0 {
 		return nil, false, nil
@@ -100,6 +112,11 @@ var FinalizeGithubRunFamiliesMeta = plugin.SubTaskMeta{
 }
 
 func FinalizeGithubRunFamilies(ctx plugin.SubTaskContext) errors.Error {
+	// 変更理由(C59-2009): native fallback 有効時は完全性証拠を作らないため finalizer を no-op 化する
+	// (計画に本ステージが含まれていてもタスクを失敗させない)。
+	if GithubFamilyNativeFallback() {
+		return nil
+	}
 	collector, enabled, err := familyCollector(ctx)
 	if err != nil {
 		return err

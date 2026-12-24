@@ -83,6 +83,12 @@ func checkGithubSnapshotPlan(database dal.Dal, plan models.PipelinePlan, receipt
 			if !githubWritesRuns(task.Subtasks) && task.Options[githubSnapshotOption] == nil {
 				continue
 			}
+			// 変更理由(C59-2009): native fallback 有効時は family 入場要件(全ステージ+finalizer必須)も
+			// 予約降格ブロック(version 0 への降格拒否)もスキップし、原生(version 0 相当)収集を許可する。
+			// 既存予約行は休眠のまま残す(削除は第二歩 C59-2010)。既定 false で従来挙動。
+			if githubFamilyNativeFallback() {
+				continue
+			}
 			value, err := decodeGithubSnapshotTask(task)
 			if err != nil {
 				return nil, err
@@ -163,6 +169,12 @@ func checkGithubSnapshotPlan(database dal.Dal, plan models.PipelinePlan, receipt
 
 func githubSnapshotEnabled() bool {
 	return config.GetConfig().GetBool("CCI_GITHUB_JOB_SNAPSHOT_ENABLED")
+}
+
+// 変更理由(C59-2009): native fallback フラグ。有効時は family 入場要件・予約降格・FullSync 強制を
+// すべて緩和し、原生の増分収集へ戻す。詳細は plugins/github_graphql/tasks.GithubFamilyNativeFallback。
+func githubFamilyNativeFallback() bool {
+	return config.GetConfig().GetBool("CCI_GITHUB_FAMILY_NATIVE_FALLBACK")
 }
 
 // Prevent activation alongside an already admitted legacy writer, including a
