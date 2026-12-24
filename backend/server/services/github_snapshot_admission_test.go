@@ -53,6 +53,11 @@ func TestGithubSnapshotNativeFallbackBypassesFamilyAdmission(t *testing.T) {
 	scopes, err = checkGithubSnapshotPlan(nil, snapshotPlan(1, 100), true, true)
 	require.NoError(t, err)
 	require.Empty(t, scopes)
+
+	// 変更理由(C59-2009): fallback 時は family/recovery 能力を 0 と報告し、CCI が能力交渉で family を
+	// 要求しなくなる(CCI 側改修不要の核)。能力 0 は DB アクセス前に返るため nil db でも検証できる。
+	require.Equal(t, 0, GithubFamilyCapability(), "fallback reports no family capability")
+	require.Equal(t, 0, GithubRecoveryCapability(), "recovery capability is 0 when family capability is 0")
 }
 
 func snapshotPlan(version int, repository int64) models.PipelinePlan {

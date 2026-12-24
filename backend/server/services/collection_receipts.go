@@ -119,10 +119,10 @@ func ResolveOrStartCollection(request string, blueprint uint64, resolve bool, in
 	if err != nil {
 		return empty, err
 	}
-	// 変更理由(C59-2009): native fallback 有効時は増分(FullSync:false)で起動し、原生 stateful 収集を
-	// 増分化する(毎回全量=約3時間の解消)。既定(false)は従来どおり FullSync:true。
-	receiptFullSync := !githubFamilyNativeFallback()
-	_, err = createPipelineByBlueprintWithReceipt(bp, &models.SyncPolicy{TriggerSyncPolicy: models.TriggerSyncPolicy{FullSync: receiptFullSync, SkipCollectors: false}},
+	// 変更理由(C59-2009): receipt 起動は NativeMode.FULL(新規/源変更/EXPLICIT_FULL/family→native 移行)に
+	// のみ呼ばれ、原生 baseline(full_sync=1)を確立する経路。増分化は baseline 確立後の非 receipt 起動側で
+	// 行うため、ここは FullSync:true のまま。native fallback でも変えない(Devin #26 Must1)。
+	_, err = createPipelineByBlueprintWithReceipt(bp, &models.SyncPolicy{TriggerSyncPolicy: models.TriggerSyncPolicy{FullSync: true, SkipCollectors: false}},
 		func(tx dal.Dal, pipeline uint64) errors.Error {
 			row.Pipeline = pipeline
 			return tx.Create(&row)
@@ -154,8 +154,7 @@ func observeCollectionReceipt(row collectionReceiptRow) (CollectionReceipt, erro
 		return result, nil
 	}
 	pipeline, err := GetDbPipeline(row.Pipeline)
-	// 変更理由(C59-2009): native fallback 有効時は増分(FullSync:false)起動を許容する。既定は FullSync 必須。
-	if err != nil || pipeline.BlueprintId != row.Blueprint || (!pipeline.FullSync && !githubFamilyNativeFallback()) {
+	if err != nil || pipeline.BlueprintId != row.Blueprint || !pipeline.FullSync {
 		return CollectionReceipt{}, errors.HttpStatus(503).New("collection receipt mismatch")
 	}
 	result.Recovery = githubRecoveryStatus(row, pipeline)

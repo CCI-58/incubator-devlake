@@ -233,6 +233,12 @@ func reserveGithubSnapshotScopes(tx dal.Dal, scopes []githubSnapshotReservation)
 
 // Capability is opt-in and requires every durable table, not merely a version string.
 func GithubFamilyCapability() int {
+	// 変更理由(C59-2009): native fallback 有効時は family 能力を 0 と報告する。CCI は能力交渉で family を
+	// 要求しなくなり(githubRunFamilies=0=version 0 相当)、原生の増分収集へ自動的に戻る(CCI 側改修不要)。
+	// receipt/所有権(a)は維持。GithubRecoveryCapability も本関数が 1 でないため自動的に 0 になる。
+	if githubFamilyNativeFallback() {
+		return 0
+	}
 	if !githubSnapshotEnabled() {
 		return 0
 	}
