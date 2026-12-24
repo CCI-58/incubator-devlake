@@ -171,8 +171,9 @@ func githubSnapshotEnabled() bool {
 	return config.GetConfig().GetBool("CCI_GITHUB_JOB_SNAPSHOT_ENABLED")
 }
 
-// 変更理由(C59-2009): native fallback フラグ。有効時は family 入場要件・予約降格・FullSync 強制を
-// すべて緩和し、原生の増分収集へ戻す。詳細は plugins/github_graphql/tasks.GithubFamilyNativeFallback。
+// 変更理由(C59-2009): native fallback フラグ。有効時は family 能力を 0 とし、入場要件・予約降格と
+// blueprint の family/recovery 拡張をスキップして原生の増分収集へ戻す(receipt 起動は FullSync:true のまま)。
+// 詳細は plugins/github_graphql/tasks.GithubFamilyNativeFallback。
 func githubFamilyNativeFallback() bool {
 	return config.GetConfig().GetBool("CCI_GITHUB_FAMILY_NATIVE_FALLBACK")
 }
