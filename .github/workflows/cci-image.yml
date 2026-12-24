@@ -95,7 +95,7 @@ jobs:
           make mock
           # Existing package-wide unit tests remain in the unit-test workflow.
           go test -race ./core/collectionjournal ./helpers/pluginhelper/api ./core/runner -run '^Test(Journal|Graphql|CancelledNextTick|Resume|FailedOrPanicked|GraphqlParser)'
-          go test -race ./server/services -run '^Test(Receipt|Recovery)'
+          go test -race ./server/services -run '^Test(Receipt|Recovery|ProjectTransaction)'
           go test -race -p 1 ./core/metricrecovery ./plugins/dora/tasks ./plugins/refdiff/tasks -run '^TestRecovery'
           go test -race ./plugins/github_graphql/tasks -run '^Test(BatchJobs|OldOrUndated)'
           go test -race ./core/githubfamilies

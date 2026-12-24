@@ -106,14 +106,15 @@ func CreateProject(projectInput *models.ApiInputProject) (*models.ApiOutputProje
 		return nil, err
 	}
 
-	// create transaction to updte multiple tables
+	// Publish the project, metrics and blueprint atomically. Rollback on errors
+	// and panic, but let panic propagate to the HTTP recovery middleware.
 	var err errors.Error
 	tx := db.Begin()
+	committed := false
 	defer func() {
-		if r := recover(); r != nil || err != nil {
-			err = tx.Rollback()
-			if err != nil {
-				logger.Error(err, "PatchProject: failed to rollback")
+		if !committed {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil {
+				logger.Error(rollbackErr, "CreateProject: failed to rollback")
 			}
 		}
 	}()
@@ -121,7 +122,7 @@ func CreateProject(projectInput *models.ApiInputProject) (*models.ApiOutputProje
 	// create project first
 	project := &models.Project{}
 	project.BaseProject = projectInput.BaseProject
-	err = db.Create(project)
+	err = tx.Create(project)
 	if err != nil {
 		if db.IsDuplicationError(err) {
 			return nil, errors.BadInput.New(fmt.Sprintf("A project with name [%s] already exists", project.Name))
@@ -167,6 +168,8 @@ func CreateProject(projectInput *models.ApiInputProject) (*models.ApiOutputProje
 	if err != nil {
 		return nil, err
 	}
+
+	committed = true
 
 	// reload schedule
 	err = reloadBlueprint(blueprint)
