@@ -22,6 +22,7 @@ import (
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/models"
+	pluginservices "github.com/apache/incubator-devlake/helpers/pluginhelper/services"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
 	"github.com/go-playground/validator/v10"
 	"github.com/stretchr/testify/require"
@@ -135,7 +136,7 @@ func TestProjectTransactionMysqlIsolation(t *testing.T) {
 	var database string
 	require.NoError(t, gdb.Raw("SELECT DATABASE()").Scan(&database).Error)
 	require.Equal(t, "lake_sourcecontrol_test", database, "refusing to change a non-test database")
-	require.NoError(t, gdb.AutoMigrate(&models.Project{}, &models.ProjectMetricSetting{}, &models.Blueprint{}))
+	require.NoError(t, gdb.AutoMigrate(&models.Project{}, &models.ProjectMetricSetting{}, &models.Blueprint{}, &models.BlueprintLabel{}, &models.BlueprintConnection{}, &models.BlueprintScope{}))
 	originalDB, originalValidator := db, vld
 	t.Cleanup(func() { db, vld = originalDB, originalValidator })
 	vld = validator.New()
@@ -147,6 +148,9 @@ func TestProjectTransactionMysqlIsolation(t *testing.T) {
 	})
 	observed := false
 	root := dalgorm.NewDalgorm(gdb)
+	originalManager := bpManager
+	t.Cleanup(func() { bpManager = originalManager })
+	bpManager = pluginservices.NewBlueprintManager(root)
 	db = &projectIsolationDB{Dal: root, beforeBlueprint: func() {
 		observed = true
 		project, err := GetProject(name)
