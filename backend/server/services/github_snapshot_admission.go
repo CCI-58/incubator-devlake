@@ -83,6 +83,12 @@ func checkGithubSnapshotPlan(database dal.Dal, plan models.PipelinePlan, receipt
 			if !githubWritesRuns(task.Subtasks) && task.Options[githubSnapshotOption] == nil {
 				continue
 			}
+			// 変更理由(C59-2009): native fallback 有効時は family 入場要件(全ステージ+finalizer必須)も
+			// 予約降格ブロック(version 0 への降格拒否)もスキップし、原生(version 0 相当)収集を許可する。
+			// 既存予約行は休眠のまま残す(削除は第二歩 C59-2010)。既定 false で従来挙動。
+			if githubFamilyNativeFallback() {
+				continue
+			}
 			value, err := decodeGithubSnapshotTask(task)
 			if err != nil {
 				return nil, err
@@ -165,6 +171,13 @@ func githubSnapshotEnabled() bool {
 	return config.GetConfig().GetBool("CCI_GITHUB_JOB_SNAPSHOT_ENABLED")
 }
 
+// 変更理由(C59-2009): native fallback フラグ。有効時は family 能力を 0 とし、入場要件・予約降格と
+// blueprint の family/recovery 拡張をスキップして原生の増分収集へ戻す(receipt 起動は FullSync:true のまま)。
+// 詳細は plugins/github_graphql/tasks.GithubFamilyNativeFallback。
+func githubFamilyNativeFallback() bool {
+	return config.GetConfig().GetBool("CCI_GITHUB_FAMILY_NATIVE_FALLBACK")
+}
+
 // Prevent activation alongside an already admitted legacy writer, including a
 // completed task whose pipeline has not yet drained its writers/progress queue.
 // The same mutex serializes new admissions and reruns; reserved scopes cannot
@@ -221,6 +234,12 @@ func reserveGithubSnapshotScopes(tx dal.Dal, scopes []githubSnapshotReservation)
 
 // Capability is opt-in and requires every durable table, not merely a version string.
 func GithubFamilyCapability() int {
+	// 変更理由(C59-2009): native fallback 有効時は family 能力を 0 と報告する。CCI は能力交渉で family を
+	// 要求しなくなり(githubRunFamilies=0=version 0 相当)、原生の増分収集へ自動的に戻る(CCI 側改修不要)。
+	// receipt/所有権(a)は維持。GithubRecoveryCapability も本関数が 1 でないため自動的に 0 になる。
+	if githubFamilyNativeFallback() {
+		return 0
+	}
 	if !githubSnapshotEnabled() {
 		return 0
 	}

@@ -350,7 +350,10 @@ func createPipelineByBlueprintWithReceipt(blueprint *models.Blueprint, syncPolic
 	if len(familyVersion) > 1 || (len(familyVersion) == 1 && familyVersion[0] != 0 && familyVersion[0] != 1 && familyVersion[0] != 2) {
 		return nil, errors.BadInput.New("invalid GitHub family protocol")
 	}
-	if len(familyVersion) == 1 && familyVersion[0] >= 1 {
+	// 変更理由(C59-2009): native fallback 有効時は、CCI が能力交渉前の古い familyVersion(1/2)を送っても
+	// family/recovery 拡張を付与せず原生計画のままにする(409 や、FullSync 必須の dora/refdiff 失敗を防ぐ)。
+	// 能力が 0 を返すため通常は familyVersion=0 となるが、段階配備の過渡期を堅牢にするための防御。
+	if len(familyVersion) == 1 && familyVersion[0] >= 1 && !githubFamilyNativeFallback() {
 		if receipt == nil || GithubFamilyCapability() != 1 {
 			return nil, errors.HttpStatus(409).New("GitHub family capability unavailable")
 		}

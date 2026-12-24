@@ -119,6 +119,9 @@ func ResolveOrStartCollection(request string, blueprint uint64, resolve bool, in
 	if err != nil {
 		return empty, err
 	}
+	// 変更理由(C59-2009): receipt 起動は NativeMode.FULL(新規/源変更/EXPLICIT_FULL/family→native 移行)に
+	// のみ呼ばれ、原生 baseline(full_sync=1)を確立する経路。増分化は baseline 確立後の非 receipt 起動側で
+	// 行うため、ここは FullSync:true のまま。native fallback でも変えない(Devin #26 Must1)。
 	_, err = createPipelineByBlueprintWithReceipt(bp, &models.SyncPolicy{TriggerSyncPolicy: models.TriggerSyncPolicy{FullSync: true, SkipCollectors: false}},
 		func(tx dal.Dal, pipeline uint64) errors.Error {
 			row.Pipeline = pipeline

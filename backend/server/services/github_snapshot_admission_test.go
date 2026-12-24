@@ -18,6 +18,7 @@ limitations under the License.
 package services
 
 import (
+	"github.com/apache/incubator-devlake/core/config"
 	"github.com/apache/incubator-devlake/core/githubfamilies"
 	"os"
 	"testing"
@@ -29,6 +30,35 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
+
+// 変更理由(C59-2009): native fallback が family 入場要件(全ステージ+finalizer必須)と予約降格ブロックを
+// スキップし、原生(version 0 相当)収集を DB アクセスなしで許可することを検証する。
+func TestGithubSnapshotNativeFallbackBypassesFamilyAdmission(t *testing.T) {
+	cfg := config.GetConfig()
+	defer cfg.Set("CCI_GITHUB_FAMILY_NATIVE_FALLBACK", false)
+
+	incomplete := models.PipelinePlan{{&models.PipelineTask{Plugin: "github_graphql",
+		Options:  map[string]interface{}{"connectionId": 52, "githubId": int64(100), githubSnapshotOption: 1},
+		Subtasks: githubfamilies.RequiredStages()[:3]}}}
+
+	cfg.Set("CCI_GITHUB_FAMILY_NATIVE_FALLBACK", false)
+	_, err := checkGithubSnapshotPlan(nil, incomplete, true, true)
+	require.Error(t, err, "without fallback, an incomplete version=1 family plan is rejected")
+
+	cfg.Set("CCI_GITHUB_FAMILY_NATIVE_FALLBACK", true)
+	scopes, err := checkGithubSnapshotPlan(nil, incomplete, true, true)
+	require.NoError(t, err, "fallback admits as native without touching the DB")
+	require.Empty(t, scopes, "fallback reserves no snapshot scope")
+
+	scopes, err = checkGithubSnapshotPlan(nil, snapshotPlan(1, 100), true, true)
+	require.NoError(t, err)
+	require.Empty(t, scopes)
+
+	// 変更理由(C59-2009): fallback 時は family/recovery 能力を 0 と報告し、CCI が能力交渉で family を
+	// 要求しなくなる(CCI 側改修不要の核)。能力 0 は DB アクセス前に返るため nil db でも検証できる。
+	require.Equal(t, 0, GithubFamilyCapability(), "fallback reports no family capability")
+	require.Equal(t, 0, GithubRecoveryCapability(), "recovery capability is 0 when family capability is 0")
+}
 
 func snapshotPlan(version int, repository int64) models.PipelinePlan {
 	options := map[string]interface{}{"connectionId": 52, "githubId": repository}
