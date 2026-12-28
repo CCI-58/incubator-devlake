@@ -35,10 +35,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -96,7 +98,17 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 	db := dalgorm.NewDalgorm(database)
 	require.Nil(t, db.Create(&models.GithubRun{ConnectionId: 1, RepoId: 100, ID: 1, CheckSuiteNodeID: "s1"}))
 	missing := true
+	batchReplay := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if batchReplay {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "node__") {
+				w.Write([]byte(`{"data":{"node__0":null,"node__1":{"id":"s2","__typename":"CheckSuite","workflowRun":{"databaseId":2},"checkRuns":{"totalCount":2,"pageInfo":{"endCursor":"next","hasNextPage":true},"nodes":[{"id":"j2","databaseId":22,"name":"retained page","startedAt":"2026-12-20T00:00:00Z"}]}}},"errors":[{"type":"NOT_FOUND","path":["node__0"],"message":"opaque"}]}`))
+			} else {
+				w.Write([]byte(`{"data":{"node":null},"errors":[{"type":"NOT_FOUND","path":["node"],"message":"opaque"}]}`))
+			}
+			return
+		}
 		if missing {
 			w.Write([]byte(`{"data":{"node":null},"errors":[{"type":"NOT_FOUND","path":["node"],"message":"opaque"}]}`))
 		} else {
@@ -137,6 +149,27 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 		}
 	}
 
+	// The batch retains its healthy first page even when its follow-up disappears.
+	batchReplay = true
+	require.Nil(t, db.Create(&models.GithubRun{ConnectionId: 1, RepoId: 100, ID: 2, CheckSuiteNodeID: "s2"}))
+	require.Nil(t, collectionjournal.Run(nativeGapContext{db: db}, 1, 20, func(ctx plugin.SubTaskContext) coreerrors.Error {
+		n := newNativeJobQueries(ctx, data)
+		q := &GraphqlQueryCheckRunWrapperBatch{}
+		details, err := n.query(q, map[string]interface{}{"node": []map[string]interface{}{{"id": graphql.ID("s1")}, {"id": graphql.ID("s2")}}, "pageSize": graphql.Int(20), "skipCursor": (*graphql.String)(nil)})
+		require.NoError(t, err)
+		require.Empty(t, details)
+		parser := createJobResponseParser(&JobCollectionConfig{Mode: JOB_COLLECTION_MODE_BATCHING, PageSize: 20}, nil, n.query, logruslog.Global, n.unavailable)
+		rows, parseErr := parser(q)
+		require.Nil(t, parseErr)
+		require.Len(t, rows, 1)
+		var job DbCheckRun
+		require.NoError(t, json.Unmarshal(rows[0], &job))
+		require.Equal(t, 22, job.DatabaseId)
+		return n.complete()
+	}, func(*core.CollectionObservation) coreerrors.Error { return nil }))
+	count, e := nativeJobGapCount(db, 1, 100)
+	require.Nil(t, e)
+	require.EqualValues(t, 2, count)
 	// The extractor's opt-in divider must retain jobs omitted by a partial FULL.
 	require.NoError(t, database.Migrator().DropTable(&models.GithubJob{}))
 	require.NoError(t, database.AutoMigrate(&models.GithubJob{}))
@@ -158,6 +191,6 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 	var row NativeJobGap
 	require.Nil(t, db.First(&row))
 	require.EqualValues(t, 1, row.Run)
-	require.NotNil(t, row.ResolvedAt)
+	require.Nil(t, row.ResolvedAt)
 	require.WithinDuration(t, time.Now(), row.ObservedAt, time.Minute)
 }
