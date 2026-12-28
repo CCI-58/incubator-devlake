@@ -91,7 +91,7 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 	require.Equal(t, "lake_sourcecontrol_test", name)
 	sqlDB, err := database.DB()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	require.NoError(t, database.Migrator().DropTable(&NativeJobGap{}, &models.GithubRun{}))
 	require.NoError(t, database.AutoMigrate(&NativeJobGap{}, &models.GithubRun{}))
 	t.Cleanup(func() { require.NoError(t, database.Migrator().DropTable(&NativeJobGap{})) })
