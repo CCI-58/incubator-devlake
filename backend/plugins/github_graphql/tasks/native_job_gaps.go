@@ -189,13 +189,21 @@ func (n *nativeJobQueries) recordMissing(suite string) errors.Error {
 func (n *nativeJobQueries) complete() errors.Error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	var ids []string
 	for id := range n.completed {
-		if n.missing[id] {
-			continue
+		if !n.missing[id] {
+			ids = append(ids, id)
 		}
-		if err := n.ctx.GetDal().UpdateColumns(&NativeJobGap{}, []dal.Column{{ColumnName: "resolved_at", Value: time.Now().UTC()}}, dal.Where("connection=? AND repository_id=? AND suite=? AND resolved_at IS NULL", n.data.Options.ConnectionId, n.data.Options.GithubId, id)); err != nil {
+	}
+	for len(ids) > 0 {
+		size := len(ids)
+		if size > 500 {
+			size = 500
+		}
+		if err := n.ctx.GetDal().UpdateColumns(&NativeJobGap{}, []dal.DalSet{{ColumnName: "resolved_at", Value: time.Now().UTC()}}, dal.Where("connection=? AND repository_id=? AND suite IN ? AND resolved_at IS NULL", n.data.Options.ConnectionId, n.data.Options.GithubId, ids[:size])); err != nil {
 			return err
 		}
+		ids = ids[size:]
 	}
 	n.ctx.GetLogger().Info("GitHub job collection ended: unavailable suites=%d; retained history; recheck on FULL collection", len(n.missing))
 	return nil
