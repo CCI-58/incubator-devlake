@@ -32,6 +32,8 @@ type ApiExtractorArgs struct {
 	Params    interface{}
 	Extract   func(row *RawData) ([]interface{}, errors.Error)
 	BatchSize int
+	// PreserveExisting keeps already collected entities when the source is incomplete.
+	PreserveExisting bool
 }
 
 // ApiExtractor helps you extract Raw Data from api responses to Tool Layer Data
@@ -95,6 +97,7 @@ func (extractor *ApiExtractor) Execute() errors.Error {
 	defer cursor.Close()
 	// batch save divider
 	divider := NewBatchSaveDivider(extractor.args.Ctx, extractor.args.BatchSize, extractor.table, extractor.params)
+	divider.SetIncrementalMode(extractor.args.PreserveExisting)
 
 	// progress
 	extractor.args.Ctx.SetProgress(0, -1)

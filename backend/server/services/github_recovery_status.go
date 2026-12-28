@@ -19,6 +19,7 @@ package services
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/apache/incubator-devlake/core/dal"
 	"github.com/apache/incubator-devlake/core/models"
 	"time"
@@ -37,6 +38,9 @@ type GithubRecoveryStatus struct {
 }
 
 func githubRecoveryStatus(receipt collectionReceiptRow, pipeline *models.Pipeline) *GithubRecoveryStatus {
+	if githubFamilyNativeFallback() {
+		return nativeJobHistoryStatus(receipt)
+	}
 	if !db.HasTable("_tool_github_recovery_requests") || !db.HasTable("_tool_github_family_progress") {
 		return nil
 	}
@@ -121,4 +125,45 @@ func githubRecoveryStatus(receipt collectionReceiptRow, pipeline *models.Pipelin
 		}
 	}
 	return result
+}
+
+// A native history diagnostic is not a percentage-complete certificate.
+func nativeJobHistoryStatus(receipt collectionReceiptRow) *GithubRecoveryStatus {
+	if !db.HasTable("_tool_github_native_job_gaps") {
+		return nil
+	}
+	var tasks []models.Task
+	if db.All(&tasks, dal.Where("pipeline_id=? AND plugin='github_graphql'", receipt.Pipeline)) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var missing int64
+	for _, task := range tasks {
+		raw, err := json.Marshal(task.Options)
+		if err != nil {
+			return nil
+		}
+		var opt githubSnapshotTask
+		if json.Unmarshal(raw, &opt) != nil || opt.Connection == 0 || opt.Repository <= 0 {
+			return nil
+		}
+		key := fmt.Sprintf("%d/%d", opt.Connection, opt.Repository)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		count, err := db.Count(dal.From("_tool_github_native_job_gaps"), dal.Where("connection=? AND repository_id=? AND resolved_at IS NULL", opt.Connection, opt.Repository))
+		if err != nil {
+			return nil
+		}
+		missing += count
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	state := "HISTORY_CLEAR"
+	if missing > 0 {
+		state = "HISTORY_UNAVAILABLE"
+	}
+	return &GithubRecoveryStatus{Version: 1, State: state, Selected: missing, Pending: missing, ObservedAt: time.Now().UTC()}
 }

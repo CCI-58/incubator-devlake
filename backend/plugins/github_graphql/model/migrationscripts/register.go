@@ -31,5 +31,6 @@ func All() []plugin.MigrationScript {
 		new(addIdentityGap),
 		new(addFamilyDiagnostics),
 		new(addRecoveryRequests),
+		new(addNativeJobGaps),
 	}
 }
