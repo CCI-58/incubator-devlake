@@ -68,7 +68,7 @@ func ExtractRuns(ctx plugin.SubTaskContext) errors.Error {
 	if enabled {
 		return collector.CollectRuns(ctx)
 	}
-	return githubTasks.ExtractRuns(ctx)
+	return githubTasks.ExtractRunsPreservingHistory(ctx)
 }
 func ConvertRuns(ctx plugin.SubTaskContext) errors.Error {
 	collector, enabled, err := familyCollector(ctx)

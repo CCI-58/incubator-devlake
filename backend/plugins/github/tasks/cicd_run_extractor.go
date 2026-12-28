@@ -42,6 +42,16 @@ var ExtractRunsMeta = plugin.SubTaskMeta{
 }
 
 func ExtractRuns(taskCtx plugin.SubTaskContext) errors.Error {
+	return extractRuns(taskCtx, false)
+}
+
+// Native GraphQL jobs may still reference history omitted by the current listing.
+// Omission is not proof that previously collected workflow data should be deleted.
+func ExtractRunsPreservingHistory(taskCtx plugin.SubTaskContext) errors.Error {
+	return extractRuns(taskCtx, true)
+}
+
+func extractRuns(taskCtx plugin.SubTaskContext, preserve bool) errors.Error {
 	data := taskCtx.GetData().(*GithubTaskData)
 	repoId := data.Options.GithubId
 
@@ -54,6 +64,7 @@ func ExtractRuns(taskCtx plugin.SubTaskContext) errors.Error {
 			},
 			Table: RAW_RUN_TABLE,
 		},
+		PreserveExisting: preserve,
 		Extract: func(row *api.RawData) ([]interface{}, errors.Error) {
 			githubRun := &models.GithubRun{}
 			err := errors.Convert(json.Unmarshal(row.Data, githubRun))

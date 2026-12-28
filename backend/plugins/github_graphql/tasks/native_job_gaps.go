@@ -142,6 +142,11 @@ func (n *nativeJobQueries) query(q interface{}, vars map[string]interface{}) ([]
 			return nil, fmt.Errorf("unclassified GitHub jobs GraphQL error")
 		}
 	}
+	for i, id := range ids {
+		if !missing[i] && len(legacy) == 0 && nodes[i].Id != id {
+			return nil, fmt.Errorf("unexplained missing or mismatched suite")
+		}
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for i, id := range ids {

@@ -24,6 +24,7 @@ import (
 	coreerrors "github.com/apache/incubator-devlake/core/errors"
 	"github.com/apache/incubator-devlake/core/log"
 	core "github.com/apache/incubator-devlake/core/models"
+	"github.com/apache/incubator-devlake/core/models/common"
 	"github.com/apache/incubator-devlake/core/plugin"
 	helper "github.com/apache/incubator-devlake/helpers/pluginhelper/api"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
@@ -37,6 +38,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -90,6 +92,7 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 	defer sqlDB.Close()
 	require.NoError(t, database.Migrator().DropTable(&NativeJobGap{}, &models.GithubRun{}))
 	require.NoError(t, database.AutoMigrate(&NativeJobGap{}, &models.GithubRun{}))
+	t.Cleanup(func() { require.NoError(t, database.Migrator().DropTable(&NativeJobGap{})) })
 	db := dalgorm.NewDalgorm(database)
 	require.Nil(t, db.Create(&models.GithubRun{ConnectionId: 1, RepoId: 100, ID: 1, CheckSuiteNodeID: "s1"}))
 	missing := true
@@ -133,6 +136,25 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 			missing = false
 		}
 	}
+
+	// The extractor's opt-in divider must retain jobs omitted by a partial FULL.
+	require.NoError(t, database.Migrator().DropTable(&models.GithubJob{}))
+	require.NoError(t, database.AutoMigrate(&models.GithubJob{}))
+	old := &models.GithubJob{ConnectionId: 1, RepoId: 100, RunID: 1, ID: 11, Name: "retained"}
+	old.RawDataOrigin = common.RawDataOrigin{RawDataTable: "raw_jobs", RawDataParams: "scope"}
+	require.Nil(t, db.Create(old))
+	divider := helper.NewBatchSaveDivider(nativeGapContext{db: db}, 10, "raw_jobs", "scope")
+	divider.SetIncrementalMode(true)
+	batch, err2 := divider.ForType(reflect.TypeOf(old))
+	require.Nil(t, err2)
+	fresh := &models.GithubJob{ConnectionId: 1, RepoId: 100, RunID: 2, ID: 22, Name: "fresh"}
+	fresh.RawDataOrigin = old.RawDataOrigin
+	require.Nil(t, batch.Add(fresh))
+	require.Nil(t, divider.Close())
+	var kept models.GithubJob
+	require.Nil(t, db.First(&kept, dal.Where("id=?", 11)))
+	require.Equal(t, "retained", kept.Name)
+	require.Nil(t, db.First(&models.GithubJob{}, dal.Where("id=?", 22)))
 	var row NativeJobGap
 	require.Nil(t, db.First(&row))
 	require.EqualValues(t, 1, row.Run)
