@@ -58,12 +58,13 @@ type nativeJobQueries struct {
 	data                 *githubTasks.GithubTaskData
 	mu                   sync.Mutex
 	missing              map[string]bool
+	incomplete           map[string]bool
 	completed            map[string]bool
 	unavailableResponses map[interface{}]bool
 }
 
 func newNativeJobQueries(ctx plugin.SubTaskContext, data *githubTasks.GithubTaskData) *nativeJobQueries {
-	return &nativeJobQueries{ctx: ctx, data: data, missing: map[string]bool{}, completed: map[string]bool{}, unavailableResponses: map[interface{}]bool{}}
+	return &nativeJobQueries{ctx: ctx, data: data, missing: map[string]bool{}, incomplete: map[string]bool{}, completed: map[string]bool{}, unavailableResponses: map[interface{}]bool{}}
 }
 
 // classifyNativeMissing accepts only a typed root error with explicit JSON null,
@@ -150,6 +151,9 @@ func (n *nativeJobQueries) query(q interface{}, vars map[string]interface{}) ([]
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for i, id := range ids {
+		if len(legacy) > 0 {
+			n.incomplete[id] = true
+		}
 		if missing[i] {
 			if err := n.recordMissing(id); err != nil {
 				return nil, err
@@ -191,7 +195,7 @@ func (n *nativeJobQueries) complete() errors.Error {
 	defer n.mu.Unlock()
 	var ids []string
 	for id := range n.completed {
-		if !n.missing[id] {
+		if !n.missing[id] && !n.incomplete[id] {
 			ids = append(ids, id)
 		}
 	}
