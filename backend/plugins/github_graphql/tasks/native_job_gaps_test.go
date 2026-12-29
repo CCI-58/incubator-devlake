@@ -18,6 +18,7 @@ limitations under the License.
 package tasks
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/apache/incubator-devlake/core/collectionjournal"
 	"github.com/apache/incubator-devlake/core/dal"
@@ -25,13 +26,17 @@ import (
 	"github.com/apache/incubator-devlake/core/log"
 	core "github.com/apache/incubator-devlake/core/models"
 	"github.com/apache/incubator-devlake/core/models/common"
+	"github.com/apache/incubator-devlake/core/models/domainlayer/devops"
 	"github.com/apache/incubator-devlake/core/plugin"
 	helper "github.com/apache/incubator-devlake/helpers/pluginhelper/api"
+	contextimpl "github.com/apache/incubator-devlake/impls/context"
 	"github.com/apache/incubator-devlake/impls/dalgorm"
 	"github.com/apache/incubator-devlake/impls/logruslog"
+	doratasks "github.com/apache/incubator-devlake/plugins/dora/tasks"
 	"github.com/apache/incubator-devlake/plugins/github/models"
 	githubTasks "github.com/apache/incubator-devlake/plugins/github/tasks"
 	"github.com/merico-dev/graphql"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -188,6 +193,41 @@ func TestBatchJobsNativeMissingMysqlAndRecovery(t *testing.T) {
 	require.Nil(t, db.First(&kept, dal.Where("id=?", 11)))
 	require.Equal(t, "retained", kept.Name)
 	require.Nil(t, db.First(&models.GithubJob{}, dal.Where("id=?", 22)))
+
+	// Use the production run converter and DORA generator on retained/available
+	// history: the failed deployment remains failed, never a synthetic success/zero.
+	require.NoError(t, database.Migrator().DropTable(&devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}, &devops.CICDDeployment{}))
+	require.NoError(t, database.AutoMigrate(&devops.CICDPipeline{}, &devops.CICDTask{}, &devops.CiCDPipelineCommit{}, &devops.CICDDeployment{}))
+	stamp := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	for id := 1; id <= 2; id++ {
+		conclusion := "success"
+		if id == 1 {
+			conclusion = "failure"
+		}
+		run := &models.GithubRun{ConnectionId: 1, RepoId: 100, ID: id, Type: devops.DEPLOYMENT, Environment: devops.PRODUCTION, Status: "completed", Conclusion: conclusion, GithubCreatedAt: &stamp, RunStartedAt: &stamp, GithubUpdatedAt: &stamp}
+		rows, e := githubTasks.ConvertGithubRun(data, run, &models.GithubRepo{})
+		require.Nil(t, e)
+		for _, value := range rows {
+			require.Nil(t, db.Create(value))
+		}
+	}
+	scope := "github:GithubRepo:1:100"
+	res := contextimpl.NewDefaultBasicRes(viper.New(), logruslog.Global, db)
+	task := contextimpl.NewDefaultTaskContext(context.Background(), res, "dora", map[string]bool{doratasks.DeploymentGeneratorMeta.Name: true}, nil)
+	task.SetSyncPolicy(&core.SyncPolicy{TriggerSyncPolicy: core.TriggerSyncPolicy{FullSync: true}})
+	task.SetData(&doratasks.DoraTaskData{Options: &doratasks.DoraOptions{ScopeId: &scope}})
+	sub, e := task.SubTaskContext(doratasks.DeploymentGeneratorMeta.Name)
+	require.Nil(t, e)
+	require.Nil(t, doratasks.GenerateDeployment(sub))
+	var deployments []devops.CICDDeployment
+	require.Nil(t, db.All(&deployments))
+	require.Len(t, deployments, 2)
+	results := map[string]int{}
+	for _, d := range deployments {
+		results[d.Result]++
+	}
+	require.Equal(t, 1, results[devops.RESULT_FAILURE])
+	require.Equal(t, 1, results[devops.RESULT_SUCCESS])
 	var row NativeJobGap
 	require.Nil(t, db.First(&row))
 	require.EqualValues(t, 1, row.Run)
