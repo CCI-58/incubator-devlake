@@ -349,6 +349,7 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 
 	// Create closures that capture the runtime mode configuration
 	buildQueryFunc := createBuildQueryFunc(config.Mode)
+	queries := newNativeJobQueries(taskCtx, data)
 	var getPageInfoFunc func(interface{}, *helper.GraphqlCollectorArgs) (*helper.GraphqlQueryPageInfo, error)
 
 	if config.Mode == JOB_COLLECTION_MODE_PAGINATING {
@@ -363,16 +364,20 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 		GraphqlClient:      data.GraphqlClient,
 		BuildQuery:         buildQueryFunc,
 		GetPageInfo:        getPageInfoFunc, // nil for BATCHING, function for PAGINATING
-		ResponseParser:     createJobResponseParser(config, apiCollector.GetSince(), data.GraphqlClient.Query, logger),
+		ResponseParser:     createJobResponseParser(config, apiCollector.GetSince(), queries.query, logger, queries.unavailable),
 		IgnoreQueryErrors:  false,
 		TolerateQueryError: isResourceNotAccessibleError,
+		Query:              queries.query,
 		PageSize:           config.PageSize,
 	})
 	if err != nil {
 		return err
 	}
 
-	return apiCollector.Execute()
+	if err := apiCollector.Execute(); err != nil {
+		return err
+	}
+	return queries.complete()
 }
 
 // Batch requests only page the first response together. Remaining pages must be
@@ -380,6 +385,7 @@ func CollectJobs(taskCtx plugin.SubTaskContext) errors.Error {
 func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
 	query func(interface{}, map[string]interface{}) ([]graphql.DataError, error),
 	logger log.Logger,
+	unavailable ...func(interface{}) bool,
 ) func(any) ([]json.RawMessage, errors.Error) {
 	return func(wrapper any) ([]json.RawMessage, errors.Error) {
 		var nodes []GraphqlQueryCheckSuite
@@ -444,6 +450,9 @@ func createJobResponseParser(config *JobCollectionConfig, since *time.Time,
 						break
 					}
 					return messages, errors.Default.New(fmt.Sprintf("GitHub jobs pagination failed: %v", dataErrors))
+				}
+				if len(unavailable) > 0 && unavailable[0](next) {
+					break
 				}
 				if next.Node.Id != first.Id || next.Node.CheckSuite.WorkflowRun.DatabaseId != first.CheckSuite.WorkflowRun.DatabaseId {
 					return messages, errors.Default.New("GitHub jobs pagination returned a different suite")

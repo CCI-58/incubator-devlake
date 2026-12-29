@@ -28,6 +28,7 @@ import (
 // GraphqlDataError is transport evidence, not a classification based on message text.
 // Path components remain raw JSON so aliases and array indices cannot be confused.
 type GraphqlDataError struct {
+	NodeNull   bool              `json:"-"`
 	Message    string            `json:"message"`
 	Type       string            `json:"type"`
 	Path       []json.RawMessage `json:"path"`
@@ -74,10 +75,18 @@ func (t GraphqlMetadataTransport) RoundTrip(req *http.Request) (*http.Response, 
 		return nil, fmt.Errorf("GraphQL response exceeds metadata limit")
 	}
 	var envelope struct {
-		Errors []GraphqlDataError `json:"errors"`
+		Errors []GraphqlDataError         `json:"errors"`
+		Data   map[string]json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("invalid GraphQL response envelope")
+	}
+	for i := range envelope.Errors {
+		e := &envelope.Errors[i]
+		var alias string
+		if len(e.Path) == 1 && json.Unmarshal(e.Path[0], &alias) == nil {
+			e.NodeNull = bytes.Equal(bytes.TrimSpace(envelope.Data[alias]), []byte("null"))
+		}
 	}
 	capture.errors, capture.captured = envelope.Errors, true
 	response.Body = io.NopCloser(bytes.NewReader(body))

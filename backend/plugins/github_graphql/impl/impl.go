@@ -83,6 +83,7 @@ func (p GithubGraphql) GetTablesInfo() []dal.Tabler {
 		&jobsnapshot.Record{},
 		&jobsnapshot.TaskObservation{},
 		&jobsnapshot.FamilyDiagnostic{},
+		&tasks.NativeJobGap{},
 		&jobsnapshot.RecoveryRequest{},
 		&jobsnapshot.FamilyProgress{},
 		&githubfamilies.Dependency{},

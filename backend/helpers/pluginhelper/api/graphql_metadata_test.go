@@ -91,3 +91,22 @@ func TestGraphqlMetadataResetsBetweenRequestsAndRetries(t *testing.T) {
 	require.Empty(t, second)
 	require.Equal(t, "recovered", q.Name)
 }
+
+func TestGraphqlMetadataRootNullEvidence(t *testing.T) {
+	for _, value := range []string{`null`, `{}`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"data":{"node":` + value + `},"errors":[{"type":"NOT_FOUND","message":"opaque","path":["node"]}]}`))
+		}))
+		h := server.Client()
+		h.Transport = GraphqlMetadataTransport{Base: h.Transport}
+		c, e := CreateAsyncGraphqlClient(graphqlTestTask{ctx: context.Background()}, graphql.NewClient(server.URL, h), logruslog.Global, nil)
+		require.NoError(t, e)
+		q := struct{ Node struct{ Id string } }{}
+		details, err := c.QueryWithMetadata(&q, nil)
+		require.NoError(t, err)
+		require.Len(t, details, 1)
+		require.Equal(t, value == "null", details[0].NodeNull)
+		c.Release()
+		server.Close()
+	}
+}

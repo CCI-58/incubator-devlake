@@ -49,6 +49,10 @@ func ExtractJobs(taskCtx plugin.SubTaskContext) errors.Error {
 		return collector.CollectJobs(taskCtx)
 	}
 	data := taskCtx.GetData().(*githubTasks.GithubTaskData)
+	missing, err := nativeJobGapCount(taskCtx.GetDal(), data.Options.ConnectionId, data.Options.GithubId)
+	if err != nil {
+		return err
+	}
 	extractor, err := api.NewApiExtractor(api.ApiExtractorArgs{
 		RawDataSubTaskArgs: api.RawDataSubTaskArgs{
 			Ctx: taskCtx,
@@ -58,6 +62,7 @@ func ExtractJobs(taskCtx plugin.SubTaskContext) errors.Error {
 			},
 			Table: RAW_GRAPHQL_JOBS_TABLE,
 		},
+		PreserveExisting: missing > 0,
 		Extract: func(row *api.RawData) ([]interface{}, errors.Error) {
 			checkRun := &DbCheckRun{}
 			err := errors.Convert(json.Unmarshal(row.Data, checkRun))

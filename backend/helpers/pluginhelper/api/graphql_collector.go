@@ -88,6 +88,8 @@ type GraphqlCollectorArgs struct {
 	// true (which already tolerates every data error). Leave nil to keep the default
 	// behaviour of failing on any data error.
 	TolerateQueryError func(dataError graphql.DataError) bool
+	// Query is an opt-in request-aware adapter; nil preserves the normal client.
+	Query func(interface{}, map[string]interface{}) ([]graphql.DataError, error)
 }
 
 // GraphqlCollector help you collect data from Graphql services
@@ -277,7 +279,11 @@ func (collector *GraphqlCollector) fetchAsync(reqData *GraphqlRequestData, handl
 
 	logger := collector.args.Ctx.GetLogger()
 	db := collector.args.Ctx.GetDal()
-	dataErrors, err := collector.args.GraphqlClient.Query(query, variables)
+	queryFn := collector.args.Query
+	if queryFn == nil {
+		queryFn = collector.args.GraphqlClient.Query
+	}
+	dataErrors, err := queryFn(query, variables)
 	if err != nil {
 		if err == context.Canceled {
 			// direct error message for error combine
