@@ -104,15 +104,15 @@ func TestJournalRunnerConfigurationAndDirectRun(t *testing.T) {
 	}
 }
 
-func TestJournalGithubSnapshotDoesNotRequireGlobalObservationFlag(t *testing.T) {
+func TestJournalGithubHistoryDoesNotRequireSnapshotOrObservationFlag(t *testing.T) {
 	for _, tc := range []struct {
 		plugin   string
 		version  interface{}
 		observed bool
 	}{
 		{"github_graphql", 1, true}, {"github_graphql", float64(1), true},
-		{"github_graphql", nil, false}, {"github_graphql", 0, false},
-		{"github_graphql", 2, false}, {"github_graphql", "1", false}, {"github", 1, false},
+		{"github_graphql", nil, true}, {"github_graphql", 0, true},
+		{"github_graphql", 2, true}, {"github_graphql", "1", true}, {"github", 1, false},
 	} {
 		cfg := viper.New()
 		cfg.Set("CCI_COLLECTION_OBSERVATIONS_ENABLED", false)
@@ -132,6 +132,37 @@ func TestJournalGithubSnapshotDoesNotRequireGlobalObservationFlag(t *testing.T) 
 			require.Len(t, db.events, 2)
 		} else {
 			require.Empty(t, db.events)
+		}
+	}
+}
+
+// Regression for test pipeline 5125: native fallback has no snapshot marker.
+func TestJournalNativeGithubIdentityUsesPersistedTaskForFullAndIncremental(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		for _, ids := range [][2]uint64{{7, 11}, {0, 11}, {7, 0}, {0, 0}} {
+			cfg := viper.New()
+			cfg.Set("CCI_COLLECTION_OBSERVATIONS_ENABLED", false)
+			db := &journalDal{}
+			task := &models.Task{Model: common.Model{ID: ids[1]}, PipelineId: ids[0], Plugin: "github_graphql", Options: map[string]interface{}{"pipelineId": 999, "taskId": 999}}
+			observed := ids[0] != 0 && ids[1] != 0
+			entry := withCollectionJournal(journalResources{cfg: cfg, db: db}, task, func(ctx plugin.SubTaskContext) errors.Error {
+				identity, ok := collectionjournal.CurrentExecution(ctx)
+				require.Equal(t, observed, ok)
+				if observed {
+					require.Equal(t, ids[0], identity.Pipeline)
+					require.Equal(t, ids[1], identity.Task)
+					require.Equal(t, full, identity.FullSync)
+					require.Equal(t, "github_graphql", identity.Plugin)
+					require.NotEmpty(t, identity.Attempt)
+				}
+				return nil
+			})
+			require.NoError(t, entry(metricJournalSubtask{task: metricJournalTask{name: "github_graphql", full: full}, db: db}))
+			if observed {
+				require.Len(t, db.events, 2)
+			} else {
+				require.Empty(t, db.events)
+			}
 		}
 	}
 }

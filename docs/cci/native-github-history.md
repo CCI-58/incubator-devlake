@@ -38,3 +38,13 @@ CCI-58/cci#4201の表示対応とmerge版許可登録を先行配備し、GitOps
 ## 検証
 
 CIでtyped metadata/nullの境界、初回と追加ページ、実MySQLの欠落記録→増分未訪問→FULL回復、partial抽出時の履歴保持を確認する。CI完了と実機結果はPRに追記し、未実施の成功を記載しない。
+
+## 実機検証で判明した実行識別情報の欠落
+
+2026-12-29 testのpipeline 5125（task 28252）で、NOT_FOUND分類後の診断保存が
+`missing collection execution for GitHub diagnostic`で失敗した。原生収集にはsnapshotの
+マーカーがなく、観測フラグも無効なためrunnerがjournalを渡していなかった。
+永続化済みのgithub_graphqlタスクは設定フラグやsnapshot形式によらず既存journalを通す。
+公開task optionsのIDは採用せず、DirectRunやID欠落には識別情報を作らない。
+診断が実行IDを持つことと、収集が完全であることは別であり、成功判定は変更しない。
+FULL・増分、観測フラグ無効、snapshotなし、偽ID options、永続ID欠落をrunnerテストで検証する。
