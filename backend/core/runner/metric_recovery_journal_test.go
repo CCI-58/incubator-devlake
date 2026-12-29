@@ -79,7 +79,7 @@ func TestJournalMetricRecoveryDoesNotRequireGlobalObservationFlag(t *testing.T) 
 		{"legacy zero", "dora", 0, 7, 11, true, 1, false, false},
 		{"unknown version", "dora", 2, 7, 11, true, 1, false, false},
 		{"string version", "dora", "1", 7, 11, true, 1, false, false},
-		{"other plugin", "github_graphql", 1, 7, 11, true, 1, true, false},
+		{"other plugin", "jira", 1, 7, 11, true, 1, false, false},
 		{"direct run", "dora", 1, 0, 0, true, 1, false, false},
 		{"missing pipeline", "refdiff", 1, 0, 11, true, 1, false, false},
 		{"missing task", "dora", 1, 7, 0, true, 1, false, false},
